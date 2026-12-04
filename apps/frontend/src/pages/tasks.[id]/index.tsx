@@ -405,6 +405,7 @@ const Samples = () => {
 
   const rowSelection: TableProps<SampleResponse>['rowSelection'] = {
     columnWidth: 58,
+    selectedRowKeys: selectedSampleIds,
     onChange: (selectedKeys) => {
       setSelectedSampleIds(selectedKeys);
     },
@@ -481,6 +482,28 @@ const Samples = () => {
     return [...(preAnnotations ?? []), ...(samples ?? [])];
   }, [preAnnotations, samples]);
 
+  const handleBatchDelete = useCallback(async () => {
+    const selectedRecords = data.filter((record) => selectedSampleIds.includes(record.id));
+    const sampleIds = selectedRecords
+      .filter((record) => !_.get(record, 'sample_names'))
+      .map((record) => record.id!);
+    const preAnnotationFileIds = selectedRecords
+      .filter((record) => _.get(record, 'sample_names'))
+      .map((record) => record.id!);
+
+    if (sampleIds.length > 0) {
+      await deleteSamples({ task_id: taskId }, { sample_ids: sampleIds });
+    }
+
+    for (const file_id of preAnnotationFileIds) {
+      await deletePreAnnotationFile({ task_id: taskId, file_id });
+    }
+
+    setSelectedSampleIds([]);
+    message.success(t('filesDeleted', { total: selectedRecords.length }));
+    revalidator.revalidate();
+  }, [data, selectedSampleIds, taskId, t, revalidator]);
+
   return (
     <FlexLayout flex="column" full gap="2rem">
       <HeaderWrapper flex items="center">
@@ -514,6 +537,17 @@ const Samples = () => {
                   {t('batchExport')}
                 </Button>
               </ExportPortal>
+              {isMeTheCreator && (
+                <Popconfirm
+                  title={t('batchDeleteConfirm', { total: selectedSampleIds.length })}
+                  onConfirm={handleBatchDelete}
+                  disabled={selectedSampleIds.length === 0}
+                >
+                  <Button type="link" danger disabled={selectedSampleIds.length === 0}>
+                    {t('batchDelete')}
+                  </Button>
+                </Popconfirm>
+              )}
               {task?.media_type === MediaType.IMAGE && (
                 <Button type="link" onClick={handleBatchAutoLabel} disabled={isBatchLabeling} loading={isBatchLabeling}>
                   {t('batchAutoLabel')}
