@@ -43,6 +43,9 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src/'),
+      // pnpm 不会自动链接 workspace 包，构建时强制使用本地 i18n 包，
+      // 否则 locale 改动无法进入产物
+      '@labelu/i18n': resolve(__dirname, '../../packages/i18n/dist/index.mjs'),
     },
   },
   build: {
