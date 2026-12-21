@@ -89,7 +89,9 @@ main 分支的代码变动时会出发 package build 的 CI 流程，用于测�
 
 当 release 更新时，会触发 release 的 CI 流程，用于发布 npm 包；且在 github 创建一个 对应 package 和 frontend 的 [release](https://github.com/opendatalab/labelU-Kit/releases)。
 
-> 前置条件：需要在 github 的仓库的 secrets 中配置 `NPM_TOKEN` 和 `GH_TOKEN`（如果在本机电脑登陆过 npm，npm token 可在 ~/.npmrc（Windows 下为 `C:/users/<username>/.npmrc`） 中获取）。
+> 前置条件：
+> - npm 发布已切换为 **npm Trusted Publishing（OIDC，免长期 Token、永不过期）**，无需在 GitHub Secrets 中维护会过期的 `NPM_TOKEN`；需在 npmjs.com 上为 `packages/*` 下各公开包配置 Trusted Publisher（Provider: GitHub Actions，Owner: `opendatalab`，Repository: `labelU-Kit`，Workflow filename: `release-packages.yml`，如涉及 `alpha`/`beta` 频道同步还需勾选 `Allow npm dist-tag`）。
+> - GitHub 仓库 Secrets 仅需保留 `GH_TOKEN` 等现有非 npm 发布凭据。
 
 - mono-repo 下的 packages 使用的是 [multi-semantic-release](https://github.com/dhoulb/multi-semantic-release)；
 - frontend 使用的是独立的 semantic-release；
