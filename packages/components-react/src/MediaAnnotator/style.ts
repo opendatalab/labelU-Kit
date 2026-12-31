@@ -75,7 +75,7 @@ export const ExpandTrigger = styled.div<{ expanded: boolean }>`
   background-color: #333;
   color: #999;
   border: solid 1px rgb(86 86 86);
-  left: 50%;
+  left: var(--timeline-center, 50%);
   border-bottom: 0;
   transform: translateX(-50%);
   display: flex;

@@ -1,4 +1,13 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type WaveSurfer from 'wavesurfer.js';
 import styled from 'styled-components';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -22,9 +31,18 @@ import {
 import { AudioPlayer } from './AudioPlayer';
 
 const AudioAnnotatorWrapper = styled.div`
+  min-width: 0;
   background-color: #f8f8f8;
   position: relative;
 `;
+
+const Timeline = styled.div`
+  overflow-x: auto;
+`;
+
+function updateTimelineCenter(timeline: HTMLDivElement) {
+  timeline.style.setProperty('--timeline-center', `${timeline.scrollLeft + timeline.clientWidth / 2}px`);
+}
 
 const cachedRate = localStorage.getItem('labelu:audio-rate') ?? '1';
 
@@ -115,6 +133,8 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
   ref,
 ) {
   const playerRef = useRef<WaveSurfer>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
   const editTypeRef = useRef<AudioAnnotationType | undefined>(editingType);
   const annotatorRef = useRef<MediaAnnotatorRef>(null);
   const [duration, setDuration] = useState(0);
@@ -211,6 +231,40 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
     },
     [setCurrentAnnotationIds],
   );
+
+  useLayoutEffect(() => {
+    setZoom(1);
+  }, [src]);
+
+  useLayoutEffect(() => {
+    const timeline = timelineRef.current;
+    const player = playerRef.current;
+    if (!timeline || !player || !duration) {
+      return;
+    }
+
+    const center = () => {
+      const time = player.getCurrentTime();
+      timeline.scrollLeft = timeline.clientWidth * (zoom * (time / duration) - 0.5);
+      updateTimelineCenter(timeline);
+    };
+
+    center();
+    const observer = new ResizeObserver(center);
+    observer.observe(timeline);
+
+    const unsubscribe = player.on('timeupdate', (time) => {
+      const cursor = (time / duration) * timeline.clientWidth * zoom;
+      if (zoom > 1 && (cursor < timeline.scrollLeft || cursor > timeline.scrollLeft + timeline.clientWidth)) {
+        timeline.scrollLeft = cursor - timeline.clientWidth / 2;
+      }
+    });
+
+    return () => {
+      observer.disconnect();
+      unsubscribe();
+    };
+  }, [zoom, duration]);
 
   const handleOnLoad = useCallback(() => {
     if (!playerRef.current) {
@@ -399,22 +453,30 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
   return (
     <MediaAnnotationContext.Provider value={contextValue}>
       <AudioAnnotatorWrapper ref={ref} className={className}>
-        <AudioPlayer ref={playerRef} src={src} height={playerHeight} onload={onMediaLoad} />
+        <Timeline
+          ref={timelineRef}
+          onScroll={(e: React.UIEvent<HTMLDivElement>) => updateTimelineCenter(e.currentTarget)}
+        >
+          <div style={{ width: `${zoom * 100}%` }}>
+            <AudioPlayer ref={playerRef} src={src} height={playerHeight} onload={onMediaLoad} />
+            <MediaAnnotator
+              duration={duration}
+              getCurrentTime={getCurrentTime}
+              updateCurrentTime={setCurrentTime}
+              annotations={annotations}
+              ref={annotatorRef}
+              onEnd={finishAnnotation}
+              label={editingLabel}
+              type={editingType}
+            />
+          </div>
+        </Timeline>
         <AttributeOverlay />
-        <MediaAnnotator
-          duration={duration}
-          getCurrentTime={getCurrentTime}
-          updateCurrentTime={setCurrentTime}
-          annotations={annotations}
-          ref={annotatorRef}
-          onEnd={finishAnnotation}
-          label={editingLabel}
-          type={editingType}
-        />
         <PlayerController
           ref={controllerRef}
           duration={duration}
           type="audio"
+          waveformZoom={{ level: zoom, onChange: setZoom }}
           rate={rate}
           onChange={onPlayClick}
           onPlaying={handleOnPlaying}

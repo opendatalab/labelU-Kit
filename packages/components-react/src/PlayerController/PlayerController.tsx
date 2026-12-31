@@ -1,5 +1,6 @@
 import styled from 'styled-components';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useTranslation } from '@labelu/i18n';
 import { useHotkeys } from 'react-hotkeys-hook';
 
 import type { PlayerType } from './SpeedController';
@@ -11,8 +12,30 @@ import { secondsToMinute } from '../utils';
 const ControllerWrapper = styled.div`
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   padding: 0.75rem 0;
   background-color: #fff;
+`;
+
+const Zoom = styled.div`
+  display: flex;
+  margin: 0.25rem 1rem 0.25rem auto;
+
+  button {
+    min-width: 2rem;
+    height: 2rem;
+    background: #fff;
+    border: 1px solid #ddd;
+    cursor: pointer;
+
+    &:enabled:hover {
+      background: #f0f5ff;
+    }
+
+    &:disabled {
+      cursor: default;
+    }
+  }
 `;
 
 const PlayStatus = styled.div`
@@ -29,6 +52,7 @@ const Duration = styled.div`
 
 export interface PlayerControllerProps {
   type: PlayerType;
+  waveformZoom?: { level: number; onChange: (level: number) => void };
   disabled?: boolean;
   onRateChange?: (rate: number) => void;
   onChange?: (playing: boolean) => void;
@@ -48,9 +72,10 @@ export interface PlayerControllerRef {
  * 播放器控制器
  */
 export const PlayerController = forwardRef<PlayerControllerRef, PlayerControllerProps>(function ForwardRefPlayer(
-  { type, duration = 0, onPlaying, getCurrentTime, onRateChange, onChange, disabled, rate = 1 },
+  { type, waveformZoom, duration = 0, onPlaying, getCurrentTime, onRateChange, onChange, disabled, rate = 1 },
   ref,
 ) {
+  const { t } = useTranslation('translation');
   const [playing, togglePlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [remainingTime, setRemainingTime] = useState<number>(duration);
@@ -143,6 +168,34 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
         {secondsToMinute(currentTime)} / -{secondsToMinute(remainingTime)}
       </Duration>
       <SpeedController disabled={disabled} playerType={type} onChange={onRateChange} rate={rate} />
+      {waveformZoom && (
+        <Zoom>
+          <button
+            type="button"
+            aria-label={String(t('zoomOutWaveform'))}
+            disabled={waveformZoom.level === 1}
+            onClick={() => waveformZoom.onChange(waveformZoom.level / 2)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            title={String(t('fitContainer'))}
+            disabled={waveformZoom.level === 1}
+            onClick={() => waveformZoom.onChange(1)}
+          >
+            {waveformZoom.level}×
+          </button>
+          <button
+            type="button"
+            aria-label={String(t('zoomInWaveform'))}
+            disabled={!duration || waveformZoom.level === 8}
+            onClick={() => waveformZoom.onChange(waveformZoom.level * 2)}
+          >
+            +
+          </button>
+        </Zoom>
+      )}
     </ControllerWrapper>
   );
 });
