@@ -148,6 +148,8 @@ test('publish invokes native npm publish without --userconfig or stale tokens un
       'https://registry.npmjs.org/',
       '--access',
       'public',
+      '--loglevel',
+      'verbose',
     ]);
     assert.equal('NPM_TOKEN' in captured.env, false);
     assert.equal('NODE_AUTH_TOKEN' in captured.env, false);

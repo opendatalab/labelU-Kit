@@ -351,7 +351,7 @@ async function publish(pluginConfig = {}, context) {
       registry,
       distTag,
     );
-    await runCommand('npm', baseArgs, {
+    await runCommand('npm', [...baseArgs, '--loglevel', 'verbose'], {
       cwd: basePath,
       env: buildOidcEnv(env),
       stdout,
