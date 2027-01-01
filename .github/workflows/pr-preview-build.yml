@@ -1,0 +1,99 @@
+name: PR Preview Build
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-preview-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: >-
+      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
+      (github.event.pull_request.head.repo.full_name == github.repository ||
+       contains(github.event.pull_request.labels.*.name, 'preview'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 7
+          run_install: false
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Build workspace packages
+        run: pnpm run build
+
+      - name: Build playground for PR preview subpath
+        env:
+          VITE_BASE_URL: /labelU-Kit/pr-preview/pr-${{ github.event.pull_request.number }}/
+        run: pnpm --filter @labelu/website exec vite build --base="$VITE_BASE_URL"
+
+      - name: Build frontend app bundle
+        run: pnpm run build:frontend
+
+      - name: Package preview artifacts
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p pr-preview-bundle/site
+          cp -R apps/website/dist/. pr-preview-bundle/site/
+          node -e '
+            const fs = require("fs");
+            const meta = {
+              pr_number: Number(process.env.PR_NUMBER),
+              head_sha: process.env.HEAD_SHA,
+              head_repo: process.env.HEAD_REPO,
+              is_same_repo: process.env.HEAD_REPO === process.env.BASE_REPO,
+            };
+            fs.writeFileSync("pr-preview-bundle/pr-meta.json", JSON.stringify(meta, null, 2));
+          '
+
+      - name: Upload playground preview bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-preview-site
+          path: pr-preview-bundle
+          retention-days: 5
+
+      - name: Upload frontend dist artifact (for cross-repo labelU preview)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-frontend-dist
+          path: apps/frontend/dist
+          retention-days: 5
