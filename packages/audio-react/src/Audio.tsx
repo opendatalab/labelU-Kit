@@ -234,29 +234,79 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
 
   useLayoutEffect(() => {
     setZoom(1);
+    setDuration(0);
   }, [src]);
+
+  const scrollTimelineToTime = useCallback(
+    (time: number) => {
+      const timeline = timelineRef.current;
+      if (!timeline || !duration || zoom <= 1) {
+        return;
+      }
+
+      const clampedTime = Math.max(0, Math.min(duration, time));
+      const cursor = (clampedTime / duration) * timeline.clientWidth * zoom;
+      if (cursor < timeline.scrollLeft || cursor > timeline.scrollLeft + timeline.clientWidth) {
+        timeline.scrollLeft = cursor - timeline.clientWidth / 2;
+        updateTimelineCenter(timeline);
+      }
+    },
+    [duration, zoom],
+  );
 
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
     const player = playerRef.current;
-    if (!timeline || !player || !duration) {
+    if (!timeline) {
+      return;
+    }
+    if (!player || !duration) {
+      timeline.style.removeProperty('--timeline-center');
       return;
     }
 
+    let prevCursor = (player.getCurrentTime() / duration) * timeline.clientWidth * zoom;
+    let lastScrollLeft = timeline.scrollLeft;
+
     const center = () => {
       const time = player.getCurrentTime();
-      timeline.scrollLeft = timeline.clientWidth * (zoom * (time / duration) - 0.5);
+      prevCursor = (time / duration) * timeline.clientWidth * zoom;
+      timeline.scrollLeft = prevCursor - timeline.clientWidth / 2;
+      lastScrollLeft = timeline.scrollLeft;
       updateTimelineCenter(timeline);
     };
 
     center();
-    const observer = new ResizeObserver(center);
+
+    let lastWidth = timeline.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (timeline.clientWidth === lastWidth) {
+        return;
+      }
+      lastWidth = timeline.clientWidth;
+      center();
+    });
     observer.observe(timeline);
 
     const unsubscribe = player.on('timeupdate', (time) => {
       const cursor = (time / duration) * timeline.clientWidth * zoom;
-      if (zoom > 1 && (cursor < timeline.scrollLeft || cursor > timeline.scrollLeft + timeline.clientWidth)) {
+      const viewStart = timeline.scrollLeft;
+      const viewEnd = viewStart + timeline.clientWidth;
+
+      if (viewStart !== lastScrollLeft) {
+        lastScrollLeft = viewStart;
+        prevCursor = cursor;
+        return;
+      }
+
+      const wasVisible = prevCursor >= viewStart && prevCursor <= viewEnd;
+      const isVisible = cursor >= viewStart && cursor <= viewEnd;
+      prevCursor = cursor;
+
+      if (zoom > 1 && player.isPlaying() && wasVisible && !isVisible) {
         timeline.scrollLeft = cursor - timeline.clientWidth / 2;
+        lastScrollLeft = timeline.scrollLeft;
+        updateTimelineCenter(timeline);
       }
     });
 
@@ -318,20 +368,23 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
 
   const handleAnnotationSelect = useCallback(
     (_annotation: AudioAnnotationInUI, e: React.MouseEvent) => {
+      const targetTime = _annotation.type === 'frame' ? _annotation.time : _annotation.start;
       setSelectedAnnotation(_annotation);
-      setCurrentAnnotationIds(_annotation.type === 'frame' ? _annotation.time : _annotation.start);
+      setCurrentAnnotationIds(targetTime);
       onAnnotationSelect?.(_annotation, e);
 
       if (playerRef.current) {
-        playerRef.current.setTime(_annotation.type === 'frame' ? _annotation.time : _annotation.start);
+        playerRef.current.setTime(targetTime);
       }
+
+      scrollTimelineToTime(targetTime);
 
       if (annotatorRef) {
         annotatorRef.current?.scrollToAnnotation(_annotation);
-        annotatorRef.current?.updateTime(_annotation.type === 'segment' ? _annotation.start : _annotation.time);
+        annotatorRef.current?.updateTime(targetTime);
       }
     },
-    [onAnnotationSelect, setCurrentAnnotationIds],
+    [onAnnotationSelect, scrollTimelineToTime, setCurrentAnnotationIds],
   );
 
   const handleAnnotationChange = useCallback(
@@ -388,14 +441,16 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
     'ArrowRight',
     () => {
       if (playerRef.current) {
-        playerRef.current.setTime(playerRef.current?.getCurrentTime() + 10);
+        const nextTime = Math.min(duration || Infinity, playerRef.current.getCurrentTime() + 10);
+        playerRef.current.setTime(nextTime);
+        scrollTimelineToTime(nextTime);
       }
     },
     {
       enabled: !disabled,
       preventDefault: true,
     },
-    [finishAnnotation, editingLabel, editingType],
+    [duration, scrollTimelineToTime],
   );
 
   // 后退10s
@@ -403,14 +458,16 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
     'ArrowLeft',
     () => {
       if (playerRef.current) {
-        playerRef.current.setTime(playerRef.current?.getCurrentTime() - 10);
+        const nextTime = Math.max(0, playerRef.current.getCurrentTime() - 10);
+        playerRef.current.setTime(nextTime);
+        scrollTimelineToTime(nextTime);
       }
     },
     {
       enabled: !disabled,
       preventDefault: true,
     },
-    [finishAnnotation, editingLabel, editingType],
+    [scrollTimelineToTime],
   );
 
   const contextValue = useMemo(() => {

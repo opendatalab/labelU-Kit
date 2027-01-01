@@ -17,6 +17,9 @@ const ControllerWrapper = styled.div`
   background-color: #fff;
 `;
 
+const MIN_WAVEFORM_ZOOM = 1;
+const MAX_WAVEFORM_ZOOM = 8;
+
 const Zoom = styled.div`
   display: flex;
   margin: 0.25rem 1rem 0.25rem auto;
@@ -173,24 +176,24 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
           <button
             type="button"
             aria-label={String(t('zoomOutWaveform'))}
-            disabled={waveformZoom.level === 1}
-            onClick={() => waveformZoom.onChange(waveformZoom.level / 2)}
+            disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
+            onClick={() => waveformZoom.onChange(Math.max(MIN_WAVEFORM_ZOOM, waveformZoom.level / 2))}
           >
             −
           </button>
           <button
             type="button"
             title={String(t('fitContainer'))}
-            disabled={waveformZoom.level === 1}
-            onClick={() => waveformZoom.onChange(1)}
+            disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
+            onClick={() => waveformZoom.onChange(MIN_WAVEFORM_ZOOM)}
           >
             {waveformZoom.level}×
           </button>
           <button
             type="button"
             aria-label={String(t('zoomInWaveform'))}
-            disabled={!duration || waveformZoom.level === 8}
-            onClick={() => waveformZoom.onChange(waveformZoom.level * 2)}
+            disabled={disabled || !duration || waveformZoom.level >= MAX_WAVEFORM_ZOOM}
+            onClick={() => waveformZoom.onChange(Math.min(MAX_WAVEFORM_ZOOM, waveformZoom.level * 2))}
           >
             +
           </button>

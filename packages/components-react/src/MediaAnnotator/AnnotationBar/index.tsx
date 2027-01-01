@@ -214,6 +214,12 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
 
+      if (wrapperRef.current) {
+        wrapperRef.current.style.left = '';
+        wrapperRef.current.style.width = '';
+        wrapperRef.current.style.right = '';
+      }
+
       if (
         disabled ||
         !requestEdit?.('update', {
