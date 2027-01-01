@@ -1,108 +1,111 @@
-# This is a basic workflow to help you get started with Actions
-
 name: release-packages
 
-env:
-  LAB_NPM_TOKEN: ${{ secrets.LAB_NPM_TOKEN }}
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  PERSONAL_TOKEN: ${{ secrets.GH_TOKEN }}
-
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "master" branch
   push:
-    branches: ['release', 'beta', 'alpha']
-
+    branches:
+      - release
   workflow_dispatch:
-    inputs:
-      branch:
-        description: 'Frontend branch'
-        required: false
-        default: 'release'
-        type: choice
-        options:
-          - release
-          - alpha
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
 jobs:
   release:
     runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.GH_TOKEN }}
+          fetch-depth: 0
 
-      - name: Install Node.js
-        uses: actions/setup-node@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
         with:
-          node-version: 18
-
-      - uses: pnpm/action-setup@v4
-        name: Install pnpm
-        id: pnpm-install
-        with:
-          version: 7
+          version: 9
           run_install: false
 
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: |
-          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
-
-      - uses: actions/cache@v4
-        name: Setup pnpm cache
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-
-      - name: Set env
-        run: echo "RELEASE_VERSION=${GITHUB_REF#refs/*/}" >> $GITHUB_ENV
-
-      - name: Show env
-        run: |
-          echo $RELEASE_VERSION
-
-      - name: Install dependencies
-        run: |
-          pnpm install
-
-      - name: Build packages
-        run: pnpm run build
-
-      - name: Setup Node.js for npm Trusted Publishing (OIDC)
+      - name: Setup Node.js for build and npm Trusted Publishing (OIDC)
         uses: actions/setup-node@v4
         with:
           node-version: 24
+          # Do NOT set registry-url here: setup-node writes a static _authToken
+          # placeholder into .npmrc that interferes with npm OIDC Trusted Publishing.
 
       - name: Upgrade npm CLI for OIDC Trusted Publishing
         run: |
           npm install -g npm@latest
-          npm --version
-
-      - name: Publish packages
-        run: npm run release
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
-
-      - name: Trigger release frontend workflow
-        uses: benc-uk/workflow-dispatch@v1
-        with:
-          workflow: release-frontend
-          inputs: |
-            {
-              "branch": "${{ github.event.inputs.branch }}"
+          NPM_VERSION="$(npm --version)"
+          echo "npm version: ${NPM_VERSION}"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for OIDC Trusted Publishing, got ${process.argv[1]}`);
+              process.exit(1);
             }
+          ' "${NPM_VERSION}"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml', '**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Build packages
+        run: pnpm run build
+
+      - name: Create Release Pull Request or Publish to npm
+        id: changesets
+        uses: changesets/action@v1
+        with:
+          publish: pnpm exec changeset publish
+          title: 'chore(workspace): version packages'
+          commit: 'chore(workspace): version packages'
+        env:
+          # Use GH_TOKEN so branch/tag pushes and PR creation bypass repo rulesets (GH013).
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          # Do NOT set NPM_TOKEN or NODE_AUTH_TOKEN so npm uses OIDC Trusted Publishing.
+          NPM_CONFIG_PROVENANCE: 'true'
+          npm_config_registry: 'https://registry.npmjs.org/'
+
+      - name: Notify opendatalab/labelU of released packages
+        if: steps.changesets.outputs.published == 'true'
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const publishedPackages = JSON.parse(process.env.PUBLISHED_PACKAGES || '[]');
+            core.info(
+              `Dispatching kit-packages-released to opendatalab/labelU for ${publishedPackages.length} package(s): ${JSON.stringify(publishedPackages)}`
+            );
+            await github.rest.repos.createDispatchEvent({
+              owner: 'opendatalab',
+              repo: 'labelU',
+              event_type: 'kit-packages-released',
+              client_payload: {
+                publishedPackages,
+                source_repo: `${context.repo.owner}/${context.repo.repo}`,
+                source_ref: context.ref,
+                source_sha: context.sha,
+              },
+            });
+        env:
+          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.publishedPackages }}
