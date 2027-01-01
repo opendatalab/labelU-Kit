@@ -1,0 +1,253 @@
+name: PR Preview Deploy
+
+on:
+  workflow_run:
+    workflows: ['PR Preview Build']
+    types: [completed]
+  pull_request_target:
+    types: [closed, unlabeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: labelu-kit-gh-pages-preview
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download preview artifact and verify PR eligibility
+        id: meta
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { execFileSync } = require('child_process');
+
+            const runId = context.payload.workflow_run.id;
+            const { data: artifactsResp } = await github.rest.actions.listWorkflowRunArtifacts({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: runId,
+            });
+
+            const siteArtifact = artifactsResp.artifacts.find((a) => a.name === 'pr-preview-site' && !a.expired);
+            if (!siteArtifact) {
+              core.info('No pr-preview-site artifact found (build was skipped).');
+              core.setOutput('should_deploy', 'false');
+              return;
+            }
+
+            const download = await github.rest.actions.downloadArtifact({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              artifact_id: siteArtifact.id,
+              archive_format: 'zip',
+            });
+
+            fs.writeFileSync('/tmp/pr-preview-site.zip', Buffer.from(download.data));
+            fs.mkdirSync('/tmp/pr-preview-bundle', { recursive: true });
+            execFileSync('unzip', ['-oq', '/tmp/pr-preview-site.zip', '-d', '/tmp/pr-preview-bundle']);
+
+            const meta = JSON.parse(fs.readFileSync('/tmp/pr-preview-bundle/pr-meta.json', 'utf8'));
+            const prNumber = Number(meta.pr_number);
+            if (!Number.isInteger(prNumber) || prNumber <= 0) {
+              throw new Error(`Invalid pr_number in pr-meta.json: ${meta.pr_number}`);
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            const sameRepo = pr.head.repo && pr.head.repo.full_name === `${context.repo.owner}/${context.repo.repo}`;
+            const hasPreviewLabel = pr.labels.some((l) => l.name === 'preview');
+
+            if (pr.state !== 'open' || (!sameRepo && !hasPreviewLabel)) {
+              core.info(`Skipping deploy for PR #${prNumber} (state=${pr.state}, sameRepo=${sameRepo}, hasPreviewLabel=${hasPreviewLabel}).`);
+              core.setOutput('should_deploy', 'false');
+              return;
+            }
+
+            core.setOutput('should_deploy', 'true');
+            core.setOutput('pr_number', String(prNumber));
+            core.setOutput('head_sha', String(meta.head_sha || pr.head.sha));
+
+      - name: Publish preview to gh-pages branch
+        if: steps.meta.outputs.should_deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          WORKDIR="/tmp/gh-pages-deploy"
+          rm -rf "$WORKDIR"
+
+          if git ls-remote --exit-code --heads "$REMOTE_URL" gh-pages >/dev/null 2>&1; then
+            git clone --depth=1 --branch gh-pages "$REMOTE_URL" "$WORKDIR"
+          else
+            git init "$WORKDIR"
+            git -C "$WORKDIR" checkout --orphan gh-pages
+            git -C "$WORKDIR" remote add origin "$REMOTE_URL"
+          fi
+
+          cd "$WORKDIR"
+          touch .nojekyll
+          mkdir -p pr-preview
+          rm -rf "pr-preview/pr-${PR_NUMBER}"
+          mkdir -p "pr-preview/pr-${PR_NUMBER}"
+          cp -R /tmp/pr-preview-bundle/site/. "pr-preview/pr-${PR_NUMBER}/"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to deploy for PR #${PR_NUMBER}."
+            exit 0
+          fi
+
+          git commit -m "chore(preview): deploy PR #${PR_NUMBER} (${HEAD_SHA:0:7})"
+          for attempt in 1 2 3 4; do
+            if git push origin gh-pages; then
+              exit 0
+            fi
+            echo "Push conflict (attempt ${attempt}), rebasing..."
+            git fetch origin gh-pages --depth=1
+            git rebase origin/gh-pages
+          done
+          exit 1
+
+      - name: Comment preview URL on PR
+        if: steps.meta.outputs.should_deploy == 'true'
+        env:
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const headSha = process.env.HEAD_SHA || '';
+            const shortSha = headSha.slice(0, 7);
+            const baseUrl = `https://${context.repo.owner.toLowerCase()}.github.io/${context.repo.repo}/pr-preview/pr-${prNumber}/`;
+            const marker = '<!-- labelu-kit-pr-preview -->';
+            const body = [
+              marker,
+              `### 🚀 Playground PR Preview Deployed`,
+              '',
+              `| Item | Value |`,
+              `| --- | --- |`,
+              `| **Preview URL** | ${baseUrl} |`,
+              `| **Quick Links** | [Image](${baseUrl}#/image) · [Audio](${baseUrl}#/audio) · [Video](${baseUrl}#/video) |`,
+              `| **Commit** | \`${shortSha}\` |`,
+              `| **Cross-repo \`labelU\` Preview** | Add \`Frontend-PR: ${context.repo.owner}/${context.repo.repo}#${prNumber}\` to a \`labelU\` PR body to bundle this PR's \`apps/frontend\` build |`,
+              '',
+              `_GitHub Pages may take ~30–60s to propagate after push. Preview is automatically removed when this PR is closed._`,
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body,
+              });
+            }
+
+  cleanup:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      (github.event.action == 'closed' ||
+       (github.event.action == 'unlabeled' &&
+        github.event.label.name == 'preview' &&
+        github.event.pull_request.head.repo.full_name != github.repository))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove PR preview from gh-pages
+        id: remove
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          WORKDIR="/tmp/gh-pages-cleanup"
+          rm -rf "$WORKDIR"
+
+          if ! git ls-remote --exit-code --heads "$REMOTE_URL" gh-pages >/dev/null 2>&1; then
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git clone --depth=1 --branch gh-pages "$REMOTE_URL" "$WORKDIR"
+          cd "$WORKDIR"
+
+          if [ ! -d "pr-preview/pr-${PR_NUMBER}" ]; then
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          rm -rf "pr-preview/pr-${PR_NUMBER}"
+          git add -A
+          git commit -m "chore(preview): remove PR #${PR_NUMBER} preview"
+          for attempt in 1 2 3 4; do
+            if git push origin gh-pages; then
+              echo "removed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git fetch origin gh-pages --depth=1
+            git rebase origin/gh-pages
+          done
+          exit 1
+
+      - name: Update preview comment on PR
+        if: steps.remove.outputs.removed == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = context.payload.pull_request.number;
+            const marker = '<!-- labelu-kit-pr-preview -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: `${marker}\n### 🧹 Playground PR Preview Removed\n\nPreview environment for PR #${prNumber} has been cleaned up.`,
+              });
+            }
