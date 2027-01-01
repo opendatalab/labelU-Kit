@@ -2,7 +2,7 @@ name: PR Preview Build
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, closed]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: pr-preview-build-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -25,6 +25,7 @@ jobs:
   build:
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event.action == 'closed' ||
       (
         (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
         (github.event.pull_request.head.repo.full_name == github.repository ||
@@ -41,38 +42,65 @@ jobs:
               ? Number(context.payload.inputs.pr_number)
               : context.payload.pull_request.number;
 
+            const isClose = context.eventName === 'pull_request' && context.payload.action === 'closed';
             const { data: pr } = await github.rest.pulls.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               pull_number: prNumber,
             });
 
+            core.setOutput('action', isClose ? 'cleanup' : 'deploy');
             core.setOutput('number', String(prNumber));
             core.setOutput('head_sha', pr.head.sha);
             core.setOutput('head_repo', pr.head.repo ? pr.head.repo.full_name : '');
 
+      - name: Package cleanup metadata
+        if: steps.pr.outputs.action == 'cleanup'
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          HEAD_REPO: ${{ steps.pr.outputs.head_repo }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p pr-preview-bundle
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync("pr-preview-bundle/pr-meta.json", JSON.stringify({
+              action: "cleanup",
+              pr_number: Number(process.env.PR_NUMBER),
+              head_sha: process.env.HEAD_SHA,
+              head_repo: process.env.HEAD_REPO,
+              is_same_repo: process.env.HEAD_REPO === process.env.BASE_REPO,
+            }, null, 2));
+          '
+
       - name: Checkout PR
+        if: steps.pr.outputs.action == 'deploy'
         uses: actions/checkout@v4
         with:
           ref: refs/pull/${{ steps.pr.outputs.number }}/merge
 
       - name: Install Node.js
+        if: steps.pr.outputs.action == 'deploy'
         uses: actions/setup-node@v4
         with:
           node-version: 18
 
       - name: Install pnpm
+        if: steps.pr.outputs.action == 'deploy'
         uses: pnpm/action-setup@v4
         with:
           version: 7
           run_install: false
 
       - name: Get pnpm store directory
+        if: steps.pr.outputs.action == 'deploy'
         id: pnpm-cache
         run: |
           echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm cache
+        if: steps.pr.outputs.action == 'deploy'
         uses: actions/cache@v4
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
@@ -81,20 +109,25 @@ jobs:
             ${{ runner.os }}-pnpm-store-
 
       - name: Install dependencies
+        if: steps.pr.outputs.action == 'deploy'
         run: pnpm install
 
       - name: Build workspace packages
+        if: steps.pr.outputs.action == 'deploy'
         run: pnpm run build
 
       - name: Build playground for PR preview subpath
+        if: steps.pr.outputs.action == 'deploy'
         env:
           VITE_BASE_URL: /labelU-Kit/pr-preview/pr-${{ steps.pr.outputs.number }}/
         run: pnpm --filter @labelu/website exec vite build --base="$VITE_BASE_URL"
 
       - name: Build frontend app bundle
+        if: steps.pr.outputs.action == 'deploy'
         run: pnpm run build:frontend
 
       - name: Package preview artifacts
+        if: steps.pr.outputs.action == 'deploy'
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -105,13 +138,13 @@ jobs:
           cp -R apps/website/dist/. pr-preview-bundle/site/
           node -e '
             const fs = require("fs");
-            const meta = {
+            fs.writeFileSync("pr-preview-bundle/pr-meta.json", JSON.stringify({
+              action: "deploy",
               pr_number: Number(process.env.PR_NUMBER),
               head_sha: process.env.HEAD_SHA,
               head_repo: process.env.HEAD_REPO,
               is_same_repo: process.env.HEAD_REPO === process.env.BASE_REPO,
-            };
-            fs.writeFileSync("pr-preview-bundle/pr-meta.json", JSON.stringify(meta, null, 2));
+            }, null, 2));
           '
 
       - name: Upload playground preview bundle
@@ -121,7 +154,8 @@ jobs:
           path: pr-preview-bundle
           retention-days: 5
 
-      - name: Upload frontend dist artifact (for cross-repo labelU preview)
+      - name: Upload frontend dist artifact
+        if: steps.pr.outputs.action == 'deploy'
         uses: actions/upload-artifact@v4
         with:
           name: pr-frontend-dist

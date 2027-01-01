@@ -4,13 +4,14 @@ on:
   workflow_run:
     workflows: ['PR Preview Build']
     types: [completed]
-  pull_request_target:
-    types: [closed, unlabeled]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: write
   pull-requests: write
-  actions: read
+  issues: write
+  actions: write
 
 concurrency:
   group: labelu-kit-gh-pages-preview
@@ -21,7 +22,108 @@ defaults:
     shell: bash
 
 jobs:
-  deploy:
+  slash-command:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      startsWith(github.event.comment.body, '/preview')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Parse /preview command
+        id: cmd
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = (context.payload.comment.body || '').trim();
+            const isDestroy = /^\/preview\s+(destroy|clean|cleanup|remove)\b/i.test(body);
+            const prNumber = context.payload.issue.number;
+
+            await github.rest.reactions.createForIssueComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: context.payload.comment.id,
+              content: isDestroy ? 'eyes' : 'rocket',
+            });
+
+            if (!isDestroy) {
+              await github.rest.actions.createWorkflowDispatch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'pr-preview-build.yml',
+                ref: 'release',
+                inputs: { pr_number: String(prNumber) },
+              });
+            }
+
+            core.setOutput('action', isDestroy ? 'cleanup' : 'dispatched');
+            core.setOutput('pr_number', String(prNumber));
+
+      - name: Remove PR preview from gh-pages on /preview destroy
+        if: steps.cmd.outputs.action == 'cleanup'
+        id: remove
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          WORKDIR="/tmp/gh-pages-cleanup"
+          rm -rf "$WORKDIR"
+
+          if ! git ls-remote --exit-code --heads "$REMOTE_URL" gh-pages >/dev/null 2>&1; then
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git clone --depth=1 --branch gh-pages "$REMOTE_URL" "$WORKDIR"
+          cd "$WORKDIR"
+          if [ ! -d "pr-preview/pr-${PR_NUMBER}" ]; then
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          rm -rf "pr-preview/pr-${PR_NUMBER}"
+          git add -A
+          git commit -m "chore(preview): remove PR #${PR_NUMBER} preview"
+          for attempt in 1 2 3 4; do
+            if git push origin gh-pages; then
+              echo "removed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git fetch origin gh-pages --depth=1
+            git rebase origin/gh-pages
+          done
+          exit 1
+
+      - name: Update preview comment after destroy
+        if: steps.cmd.outputs.action == 'cleanup' && steps.remove.outputs.removed == 'true'
+        env:
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const marker = '<!-- labelu-kit-pr-preview -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: `${marker}\n### 🧹 Playground PR Preview Removed\n\nPreview environment for PR #${prNumber} has been cleaned up.`,
+              });
+            }
+
+  deploy-or-cleanup:
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success'
@@ -36,6 +138,7 @@ jobs:
             const { execFileSync } = require('child_process');
 
             const runId = context.payload.workflow_run.id;
+            const triggerEvent = context.payload.workflow_run.event;
             const { data: artifactsResp } = await github.rest.actions.listWorkflowRunArtifacts({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -45,7 +148,7 @@ jobs:
             const siteArtifact = artifactsResp.artifacts.find((a) => a.name === 'pr-preview-site' && !a.expired);
             if (!siteArtifact) {
               core.info('No pr-preview-site artifact found (build was skipped).');
-              core.setOutput('should_deploy', 'false');
+              core.setOutput('mode', 'skip');
               return;
             }
 
@@ -72,21 +175,28 @@ jobs:
               pull_number: prNumber,
             });
 
-            const sameRepo = pr.head.repo && pr.head.repo.full_name === `${context.repo.owner}/${context.repo.repo}`;
-            const hasPreviewLabel = pr.labels.some((l) => l.name === 'preview');
-
-            if (pr.state !== 'open' || (!sameRepo && !hasPreviewLabel)) {
-              core.info(`Skipping deploy for PR #${prNumber} (state=${pr.state}, sameRepo=${sameRepo}, hasPreviewLabel=${hasPreviewLabel}).`);
-              core.setOutput('should_deploy', 'false');
+            if (meta.action === 'cleanup' || pr.state !== 'open') {
+              core.setOutput('mode', 'cleanup');
+              core.setOutput('pr_number', String(prNumber));
               return;
             }
 
-            core.setOutput('should_deploy', 'true');
+            const sameRepo = pr.head.repo && pr.head.repo.full_name === `${context.repo.owner}/${context.repo.repo}`;
+            const hasPreviewLabel = pr.labels.some((l) => l.name === 'preview');
+            const isManualDispatch = triggerEvent === 'workflow_dispatch';
+
+            if (!sameRepo && !hasPreviewLabel && !isManualDispatch) {
+              core.info(`Skipping deploy for PR #${prNumber} (sameRepo=${sameRepo}, hasPreviewLabel=${hasPreviewLabel}, triggerEvent=${triggerEvent}).`);
+              core.setOutput('mode', 'skip');
+              return;
+            }
+
+            core.setOutput('mode', 'deploy');
             core.setOutput('pr_number', String(prNumber));
             core.setOutput('head_sha', String(meta.head_sha || pr.head.sha));
 
       - name: Publish preview to gh-pages branch
-        if: steps.meta.outputs.should_deploy == 'true'
+        if: steps.meta.outputs.mode == 'deploy'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
@@ -125,14 +235,13 @@ jobs:
             if git push origin gh-pages; then
               exit 0
             fi
-            echo "Push conflict (attempt ${attempt}), rebasing..."
             git fetch origin gh-pages --depth=1
             git rebase origin/gh-pages
           done
           exit 1
 
       - name: Comment preview URL on PR
-        if: steps.meta.outputs.should_deploy == 'true'
+        if: steps.meta.outputs.mode == 'deploy'
         env:
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
           HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
@@ -153,9 +262,8 @@ jobs:
               `| **Preview URL** | ${baseUrl} |`,
               `| **Quick Links** | [Image](${baseUrl}#/image) · [Audio](${baseUrl}#/audio) · [Video](${baseUrl}#/video) |`,
               `| **Commit** | \`${shortSha}\` |`,
-              `| **Cross-repo \`labelU\` Preview** | Add \`Frontend-PR: ${context.repo.owner}/${context.repo.repo}#${prNumber}\` to a \`labelU\` PR body to bundle this PR's \`apps/frontend\` build |`,
               '',
-              `_GitHub Pages may take ~30–60s to propagate after push. Preview is automatically removed when this PR is closed._`,
+              `_GitHub Pages may take ~30–60s to propagate after push. Preview is automatically removed when this PR is closed (or comment \`/preview destroy\`)._`,
             ].join('\n');
 
             const { data: comments } = await github.rest.issues.listComments({
@@ -181,20 +289,12 @@ jobs:
               });
             }
 
-  cleanup:
-    if: >-
-      github.event_name == 'pull_request_target' &&
-      (github.event.action == 'closed' ||
-       (github.event.action == 'unlabeled' &&
-        github.event.label.name == 'preview' &&
-        github.event.pull_request.head.repo.full_name != github.repository))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Remove PR preview from gh-pages
-        id: remove
+      - name: Remove PR preview from gh-pages on PR close
+        if: steps.meta.outputs.mode == 'cleanup'
+        id: cleanup_dir
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -210,7 +310,6 @@ jobs:
 
           git clone --depth=1 --branch gh-pages "$REMOTE_URL" "$WORKDIR"
           cd "$WORKDIR"
-
           if [ ! -d "pr-preview/pr-${PR_NUMBER}" ]; then
             echo "removed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -229,12 +328,14 @@ jobs:
           done
           exit 1
 
-      - name: Update preview comment on PR
-        if: steps.remove.outputs.removed == 'true'
+      - name: Update preview comment after close cleanup
+        if: steps.meta.outputs.mode == 'cleanup' && steps.cleanup_dir.outputs.removed == 'true'
+        env:
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
         uses: actions/github-script@v7
         with:
           script: |
-            const prNumber = context.payload.pull_request.number;
+            const prNumber = Number(process.env.PR_NUMBER);
             const marker = '<!-- labelu-kit-pr-preview -->';
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
