@@ -3,12 +3,18 @@ name: PR Preview Build
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull Request number to build preview for (useful for older PRs)'
+        required: true
+        type: number
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-preview-build-${{ github.event.pull_request.number }}
+  group: pr-preview-build-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
   cancel-in-progress: true
 
 defaults:
@@ -18,13 +24,37 @@ defaults:
 jobs:
   build:
     if: >-
-      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
-      (github.event.pull_request.head.repo.full_name == github.repository ||
-       contains(github.event.pull_request.labels.*.name, 'preview'))
+      github.event_name == 'workflow_dispatch' ||
+      (
+        (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
+        (github.event.pull_request.head.repo.full_name == github.repository ||
+         contains(github.event.pull_request.labels.*.name, 'preview'))
+      )
     runs-on: ubuntu-latest
     steps:
+      - name: Resolve PR metadata
+        id: pr
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = context.eventName === 'workflow_dispatch'
+              ? Number(context.payload.inputs.pr_number)
+              : context.payload.pull_request.number;
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            core.setOutput('number', String(prNumber));
+            core.setOutput('head_sha', pr.head.sha);
+            core.setOutput('head_repo', pr.head.repo ? pr.head.repo.full_name : '');
+
       - name: Checkout PR
         uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ steps.pr.outputs.number }}/merge
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -58,7 +88,7 @@ jobs:
 
       - name: Build playground for PR preview subpath
         env:
-          VITE_BASE_URL: /labelU-Kit/pr-preview/pr-${{ github.event.pull_request.number }}/
+          VITE_BASE_URL: /labelU-Kit/pr-preview/pr-${{ steps.pr.outputs.number }}/
         run: pnpm --filter @labelu/website exec vite build --base="$VITE_BASE_URL"
 
       - name: Build frontend app bundle
@@ -66,9 +96,9 @@ jobs:
 
       - name: Package preview artifacts
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          HEAD_REPO: ${{ steps.pr.outputs.head_repo }}
           BASE_REPO: ${{ github.repository }}
         run: |
           mkdir -p pr-preview-bundle/site
