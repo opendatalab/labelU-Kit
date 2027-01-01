@@ -80,18 +80,18 @@ jobs:
         with:
           ref: refs/pull/${{ steps.pr.outputs.number }}/merge
 
-      - name: Install Node.js
-        if: steps.pr.outputs.action == 'deploy'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 18
-
       - name: Install pnpm
         if: steps.pr.outputs.action == 'deploy'
         uses: pnpm/action-setup@v4
         with:
-          version: 7
+          version: 9
           run_install: false
+
+      - name: Install Node.js
+        if: steps.pr.outputs.action == 'deploy'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Get pnpm store directory
         if: steps.pr.outputs.action == 'deploy'
@@ -104,7 +104,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml', '**/package.json') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
 
@@ -121,10 +121,6 @@ jobs:
         env:
           VITE_BASE_URL: /labelU-Kit/pr-preview/pr-${{ steps.pr.outputs.number }}/
         run: pnpm --filter @labelu/website exec vite build --base="$VITE_BASE_URL"
-
-      - name: Build frontend app bundle
-        if: steps.pr.outputs.action == 'deploy'
-        run: pnpm run build:frontend
 
       - name: Package preview artifacts
         if: steps.pr.outputs.action == 'deploy'
@@ -152,12 +148,4 @@ jobs:
         with:
           name: pr-preview-site
           path: pr-preview-bundle
-          retention-days: 5
-
-      - name: Upload frontend dist artifact
-        if: steps.pr.outputs.action == 'deploy'
-        uses: actions/upload-artifact@v4
-        with:
-          name: pr-frontend-dist
-          path: apps/frontend/dist
           retention-days: 5
