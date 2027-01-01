@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -92,6 +94,8 @@ jobs:
       - name: Publish packages
         run: npm run release
         env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
 
       - name: Trigger release frontend workflow
