@@ -142,6 +142,16 @@ function readPackageJson(basePath) {
   return pkg;
 }
 
+function writeJsonVersion(filePath, version) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const indentMatch = raw.match(/^[ \t]+/m);
+  const indent = indentMatch ? indentMatch[0] : 2;
+  const trailingNewline = raw.endsWith('\n') ? '\n' : '';
+  const parsed = JSON.parse(raw);
+  parsed.version = version;
+  fs.writeFileSync(filePath, `${JSON.stringify(parsed, null, indent)}${trailingNewline}`, 'utf8');
+}
+
 function defaultRunCommand(cmd, args, { cwd, env, stdout, stderr, captureOutput = false }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
@@ -284,25 +294,23 @@ async function verifyConditions(pluginConfig = {}, context) {
 async function prepare(pluginConfig = {}, context) {
   const {
     cwd,
-    env = process.env,
-    stdout,
-    stderr,
     nextRelease: { version },
     logger,
   } = context;
   const basePath = resolveBasePath(pluginConfig, cwd);
+  const pkgPath = path.join(basePath, 'package.json');
+  if (!fs.existsSync(pkgPath)) {
+    throw new Error(`Missing package.json at ${pkgPath}`);
+  }
 
   logger.log('Write version %s to package.json in %s', version, basePath);
-  await runCommand(
-    'npm',
-    ['version', version, '--no-git-tag-version', '--allow-same-version'],
-    {
-      cwd: basePath,
-      env: buildOidcEnv(env),
-      stdout,
-      stderr,
-    },
-  );
+  writeJsonVersion(pkgPath, version);
+
+  const shrinkwrapPath = path.join(basePath, 'npm-shrinkwrap.json');
+  if (fs.existsSync(shrinkwrapPath)) {
+    logger.log('Write version %s to npm-shrinkwrap.json in %s', version, basePath);
+    writeJsonVersion(shrinkwrapPath, version);
+  }
 }
 
 async function publish(pluginConfig = {}, context) {
@@ -446,6 +454,7 @@ Object.defineProperty(plugin, '_internals', {
     supportsOidcDistTag,
     isSshRepoUrl,
     buildOidcEnv,
+    writeJsonVersion,
     setRunCommand(fn) {
       runCommand = fn || defaultRunCommand;
     },
