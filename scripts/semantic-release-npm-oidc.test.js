@@ -199,3 +199,54 @@ test('addChannel validates npm CLI version and runs npm dist-tag add under OIDC'
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('prepare updates package.json and npm-shrinkwrap.json directly without running npm version', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'labelu-oidc-prepare-'));
+  const pkgPath = path.join(dir, 'package.json');
+  const shrinkwrapPath = path.join(dir, 'npm-shrinkwrap.json');
+  fs.writeFileSync(
+    pkgPath,
+    `${JSON.stringify(
+      {
+        name: '@labelu/audio-react',
+        version: '1.6.3',
+        dependencies: { '@labelu/components-react': '1.9.0' },
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    shrinkwrapPath,
+    `${JSON.stringify({ name: '@labelu/audio-react', version: '1.6.3', lockfileVersion: 3 }, null, 2)}\n`,
+    'utf8',
+  );
+
+  _internals.setRunCommand(async (cmd, args) => {
+    throw new Error(`Unexpected command invocation during prepare: ${cmd} ${args.join(' ')}`);
+  });
+
+  try {
+    await plugin.prepare(
+      {},
+      {
+        cwd: dir,
+        nextRelease: { version: '1.7.0' },
+        logger: createLogger(),
+      },
+    );
+
+    const updatedPkgRaw = fs.readFileSync(pkgPath, 'utf8');
+    assert.ok(updatedPkgRaw.endsWith('\n'));
+    const updatedPkg = JSON.parse(updatedPkgRaw);
+    assert.equal(updatedPkg.version, '1.7.0');
+    assert.equal(updatedPkg.dependencies['@labelu/components-react'], '1.9.0');
+
+    const updatedShrinkwrap = JSON.parse(fs.readFileSync(shrinkwrapPath, 'utf8'));
+    assert.equal(updatedShrinkwrap.version, '1.7.0');
+  } finally {
+    _internals.setRunCommand(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
