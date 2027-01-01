@@ -130,6 +130,28 @@ export default [
         content: <Kbd>←</Kbd>,
       },
       {
+        name: i18n.t('zoomInWaveform'),
+        content: (
+          <>
+            <Kbd>+</Kbd> {i18n.t('or')} {os === 'MacOS' ? <Kbd>⌘</Kbd> : <Kbd>Ctrl</Kbd>} +{' '}
+            <Kbd>{i18n.t('mouseWheel')}</Kbd>
+          </>
+        ),
+      },
+      {
+        name: i18n.t('zoomOutWaveform'),
+        content: (
+          <>
+            <Kbd>-</Kbd> {i18n.t('or')} {os === 'MacOS' ? <Kbd>⌘</Kbd> : <Kbd>Ctrl</Kbd>} +{' '}
+            <Kbd>{i18n.t('mouseWheel')}</Kbd>
+          </>
+        ),
+      },
+      {
+        name: i18n.t('fitContainer'),
+        content: <Kbd>0</Kbd>,
+      },
+      {
         name: i18n.t('selectLabel'),
         content: <MouseRightClick />,
       },

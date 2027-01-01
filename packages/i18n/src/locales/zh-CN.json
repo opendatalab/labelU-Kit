@@ -306,6 +306,7 @@
   "adjustment": "图片调整",
   "zoomInWaveform": "放大波形",
   "zoomOutWaveform": "缩小波形",
+  "mouseWheel": "滚轮",
   "fitContainer": "适应窗口显示",
   "rawScale": "按原图比例显示",
   "rotate": "旋转",

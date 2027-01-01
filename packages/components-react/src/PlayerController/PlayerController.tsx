@@ -7,7 +7,11 @@ import type { PlayerType } from './SpeedController';
 import { SpeedController } from './SpeedController';
 import { ReactComponent as PauseIcon } from './pause.svg';
 import { ReactComponent as PlayIcon } from './play.svg';
-import { secondsToMinute } from '../utils';
+import { Tooltip } from '../Tooltip';
+import { Kbd } from '../Kbd';
+import { getOS, secondsToMinute } from '../utils';
+
+const MOD_KEY = getOS() === 'MacOS' ? '⌘' : 'Ctrl';
 
 const ControllerWrapper = styled.div`
   display: flex;
@@ -39,6 +43,17 @@ const Zoom = styled.div`
       cursor: default;
     }
   }
+`;
+
+const ZoomButtonWrap = styled.span`
+  display: inline-flex;
+`;
+
+const ZoomTooltipContent = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
 `;
 
 const PlayStatus = styled.div`
@@ -135,6 +150,51 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
     [handlePlayStatusChange],
   );
 
+  // 波形缩放快捷键：= / + 放大，- 缩小，0 适应窗口
+  const canUseZoomHotkeys = Boolean(waveformZoom) && !disabled && duration > 0;
+
+  useHotkeys(
+    'equal, shift+equal, add',
+    () => {
+      if (waveformZoom && waveformZoom.level < MAX_WAVEFORM_ZOOM) {
+        waveformZoom.onChange(Math.min(MAX_WAVEFORM_ZOOM, waveformZoom.level * 2));
+      }
+    },
+    {
+      preventDefault: true,
+      enabled: canUseZoomHotkeys,
+    },
+    [waveformZoom, canUseZoomHotkeys],
+  );
+
+  useHotkeys(
+    'minus, subtract',
+    () => {
+      if (waveformZoom && waveformZoom.level > MIN_WAVEFORM_ZOOM) {
+        waveformZoom.onChange(Math.max(MIN_WAVEFORM_ZOOM, waveformZoom.level / 2));
+      }
+    },
+    {
+      preventDefault: true,
+      enabled: canUseZoomHotkeys,
+    },
+    [waveformZoom, canUseZoomHotkeys],
+  );
+
+  useHotkeys(
+    '0',
+    () => {
+      if (waveformZoom && waveformZoom.level !== MIN_WAVEFORM_ZOOM) {
+        waveformZoom.onChange(MIN_WAVEFORM_ZOOM);
+      }
+    },
+    {
+      preventDefault: true,
+      enabled: canUseZoomHotkeys,
+    },
+    [waveformZoom, canUseZoomHotkeys],
+  );
+
   useImperativeHandle(
     ref,
     () => {
@@ -173,30 +233,65 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
       <SpeedController disabled={disabled} playerType={type} onChange={onRateChange} rate={rate} />
       {waveformZoom && (
         <Zoom>
-          <button
-            type="button"
-            aria-label={String(t('zoomOutWaveform'))}
-            disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
-            onClick={() => waveformZoom.onChange(Math.max(MIN_WAVEFORM_ZOOM, waveformZoom.level / 2))}
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('zoomOutWaveform')} <Kbd dark>-</Kbd> {t('or')} <Kbd dark>{MOD_KEY}</Kbd> +{' '}
+                <Kbd dark>{t('mouseWheel')}</Kbd>
+              </ZoomTooltipContent>
+            }
           >
-            −
-          </button>
-          <button
-            type="button"
-            title={String(t('fitContainer'))}
-            disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
-            onClick={() => waveformZoom.onChange(MIN_WAVEFORM_ZOOM)}
+            <ZoomButtonWrap>
+              <button
+                type="button"
+                aria-label={String(t('zoomOutWaveform'))}
+                disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
+                onClick={() => waveformZoom.onChange(Math.max(MIN_WAVEFORM_ZOOM, waveformZoom.level / 2))}
+              >
+                −
+              </button>
+            </ZoomButtonWrap>
+          </Tooltip>
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('fitContainer')} <Kbd dark>0</Kbd>
+              </ZoomTooltipContent>
+            }
           >
-            {waveformZoom.level}×
-          </button>
-          <button
-            type="button"
-            aria-label={String(t('zoomInWaveform'))}
-            disabled={disabled || !duration || waveformZoom.level >= MAX_WAVEFORM_ZOOM}
-            onClick={() => waveformZoom.onChange(Math.min(MAX_WAVEFORM_ZOOM, waveformZoom.level * 2))}
+            <ZoomButtonWrap>
+              <button
+                type="button"
+                aria-label={String(t('fitContainer'))}
+                disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
+                onClick={() => waveformZoom.onChange(MIN_WAVEFORM_ZOOM)}
+              >
+                {waveformZoom.level}×
+              </button>
+            </ZoomButtonWrap>
+          </Tooltip>
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('zoomInWaveform')} <Kbd dark>+</Kbd> {t('or')} <Kbd dark>{MOD_KEY}</Kbd> +{' '}
+                <Kbd dark>{t('mouseWheel')}</Kbd>
+              </ZoomTooltipContent>
+            }
           >
-            +
-          </button>
+            <ZoomButtonWrap>
+              <button
+                type="button"
+                aria-label={String(t('zoomInWaveform'))}
+                disabled={disabled || !duration || waveformZoom.level >= MAX_WAVEFORM_ZOOM}
+                onClick={() => waveformZoom.onChange(Math.min(MAX_WAVEFORM_ZOOM, waveformZoom.level * 2))}
+              >
+                +
+              </button>
+            </ZoomButtonWrap>
+          </Tooltip>
         </Zoom>
       )}
     </ControllerWrapper>

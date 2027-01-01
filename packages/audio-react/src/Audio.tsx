@@ -316,6 +316,38 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
     };
   }, [zoom, duration]);
 
+  useEffect(() => {
+    const timeline = timelineRef.current;
+    if (!timeline) {
+      return;
+    }
+
+    let lastWheelZoomAt = 0;
+    const handleWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.deltaY === 0) {
+        return;
+      }
+
+      e.preventDefault();
+      if (!duration) {
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastWheelZoomAt < 180) {
+        return;
+      }
+      lastWheelZoomAt = now;
+
+      setZoom((prev) => (e.deltaY < 0 ? Math.min(8, prev * 2) : Math.max(1, prev / 2)));
+    };
+
+    timeline.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      timeline.removeEventListener('wheel', handleWheel);
+    };
+  }, [duration]);
+
   const handleOnLoad = useCallback(() => {
     if (!playerRef.current) {
       return;

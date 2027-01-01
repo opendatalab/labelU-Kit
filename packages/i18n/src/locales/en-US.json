@@ -305,6 +305,7 @@
   "adjustment": "Image adjustment",
   "zoomInWaveform": "Zoom in on waveform",
   "zoomOutWaveform": "Zoom out of waveform",
+  "mouseWheel": "Scroll",
   "fitContainer": "Fit to container",
   "rawScale": "Display at original scale",
   "rotate": "Rotate",
