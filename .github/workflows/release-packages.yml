@@ -39,15 +39,17 @@ jobs:
           # placeholder into .npmrc that interferes with npm OIDC Trusted Publishing.
 
       - name: Upgrade npm CLI for OIDC Trusted Publishing
+        # Pin to npm@11 (>= 11.5.1 for OIDC Trusted Publishing): npm@12 rejects
+        # pnpm@9's forwarded `--no-git-checks` flag with EUNKNOWNCONFIG.
         run: |
-          npm install -g npm@latest
+          npm install -g npm@11
           NPM_VERSION="$(npm --version)"
           echo "npm version: ${NPM_VERSION}"
           node -e '
             const [maj, min, pat] = process.argv[1].split(".").map(Number);
-            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            const ok = maj === 11 && (min > 5 || (min === 5 && pat >= 1));
             if (!ok) {
-              console.error(`npm >= 11.5.1 is required for OIDC Trusted Publishing, got ${process.argv[1]}`);
+              console.error(`npm >= 11.5.1 < 12 is required for OIDC Trusted Publishing with pnpm@9, got ${process.argv[1]}`);
               process.exit(1);
             }
           ' "${NPM_VERSION}"
