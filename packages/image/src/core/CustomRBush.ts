@@ -75,9 +75,15 @@ export class CustomRBush extends RBush<RBushItem> {
     }
   }
 
+  private _getItemKey(item: RBushItem): string {
+    return item._group ? `g:${item.id}` : `s:${item.id}`;
+  }
+
   public insert(item: RBushItem): RBush<RBushItem> {
-    if (this._mapping.has(item.id)) {
-      this.remove(item);
+    const key = this._getItemKey(item);
+    const existing = this._mapping.get(key);
+    if (existing) {
+      this.remove(existing);
     }
 
     const host = item._shape ?? item._group;
@@ -85,7 +91,7 @@ export class CustomRBush extends RBush<RBushItem> {
       this._maxScreenPadding = host.screenPadding;
     }
 
-    this._mapping.set(item.id, item);
+    this._mapping.set(key, item);
 
     super.insert(item);
 
@@ -94,9 +100,10 @@ export class CustomRBush extends RBush<RBushItem> {
 
   public remove(item: RBushItem, _equals?: ((a: RBushItem, b: RBushItem) => boolean) | undefined): RBush<RBushItem> {
     const { _group, _shape } = item;
+    const key = this._getItemKey(item);
 
-    if (this._mapping.get(item.id) === item) {
-      this._mapping.delete(item.id);
+    if (this._mapping.get(key) === item) {
+      this._mapping.delete(key);
     }
     this._pendingUpdates.delete(item);
 
@@ -120,13 +127,14 @@ export class CustomRBush extends RBush<RBushItem> {
    * @description 入树期间 item 的包围盒字段必须与树结构保持一致，所以这里不改动 item 本身
    */
   public queueUpdate(item: RBushItem) {
-    const existing = this._mapping.get(item.id);
+    const key = this._getItemKey(item);
+    const existing = this._mapping.get(key);
 
     if (existing && existing !== item) {
       this.remove(existing);
     }
 
-    this._mapping.set(item.id, item);
+    this._mapping.set(key, item);
     this._pendingUpdates.add(item);
   }
 

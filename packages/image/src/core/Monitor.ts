@@ -312,6 +312,16 @@ export class Monitor {
     });
   };
 
+  private _emitShapeOutRecursive(group: Group, e: MouseEvent) {
+    group.each((shape: any) => {
+      if (shape instanceof Group) {
+        this._emitShapeOutRecursive(shape, e);
+      } else {
+        shape.emit(EInternalEvent.ShapeOut, e, shape);
+      }
+    });
+  }
+
   /**
    * 全局处理鼠标移动事件
    * TODO: 消灭any
@@ -329,6 +339,7 @@ export class Monitor {
     let maxOrder = -Infinity;
     let maxOrderGroup: any | null = null;
     let topGroup: any | null = null;
+    let standaloneHoveredShape: AnnotationShape | null = null;
 
     const oldHoveredShape = hoveredShape;
 
@@ -358,7 +369,7 @@ export class Monitor {
           }
         }
       } else if (rbushItem._shape && rbushItem._shape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-        this.hoveredShape = rbushItem._shape as any;
+        standaloneHoveredShape = rbushItem._shape as any;
       }
     }
     // 优先置顶/控制组，其次取 order 最大的 group
@@ -372,42 +383,38 @@ export class Monitor {
         if (hoveredGroup) {
           // 向上一次hover的group发送鼠标离开事件，避免多个group同时hover
           hoveredGroup.emit(EInternalEvent.MouseOut, e);
-          hoveredGroup.each((shape) => {
-            shape.emit(EInternalEvent.ShapeOut, e);
-          });
+          this._emitShapeOutRecursive(hoveredGroup, e);
         }
         lastGroup.emit(EInternalEvent.MouseOver, e);
       }
+
+      let matchedShape: AnnotationShape | null = null;
 
       lastGroup.reverseEach((shape: any) => {
         // 曲线的slopeEdge是一个group，不是shape
         if (shape instanceof Group) {
           shape.reverseEach((innerShape: any) => {
             if (innerShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-              if (this.hoveredShape !== innerShape) {
-                innerShape.emit(EInternalEvent.ShapeOver, e, innerShape);
-              }
-
-              if (hoveredShape && hoveredShape !== innerShape) {
-                hoveredShape.emit(EInternalEvent.ShapeOut, e, hoveredShape);
-              }
-
-              this.hoveredShape = innerShape;
+              // 每次鼠标在图形内移动都派发 ShapeOver：保证 ControllerPoint/ControllerEdge 设置 isMouseOver，
+              // 且 Alt+悬浮加点等持续追踪逻辑可实时更新坐标
+              innerShape.emit(EInternalEvent.ShapeOver, e, innerShape);
+              matchedShape = innerShape;
               // 只给一个shape发送事件，避免多个shape同时hover
               return false;
             }
           });
-          return false;
-        } else if (shape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-          if (this.hoveredShape !== shape) {
-            shape.emit(EInternalEvent.ShapeOver, e, shape);
+          if (matchedShape) {
+            return false;
           }
-
-          this.hoveredShape = shape;
+        } else if (shape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
+          shape.emit(EInternalEvent.ShapeOver, e, shape);
+          matchedShape = shape;
           // 只给一个shape发送事件，避免多个shape同时hover
           return false;
         }
       });
+
+      this.hoveredShape = matchedShape;
 
       if (oldHoveredShape && oldHoveredShape !== this.hoveredShape) {
         oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
@@ -417,22 +424,22 @@ export class Monitor {
     } else {
       if (hoveredGroup) {
         hoveredGroup.emit(EInternalEvent.MouseOut, e);
-        hoveredGroup.each((shape) => {
-          shape.emit(EInternalEvent.ShapeOut, e);
-        });
+        this._emitShapeOutRecursive(hoveredGroup, e);
         this._emitter.emit(EInternalEvent.NoTarget, e);
         this.hoveredGroup = null;
       }
 
-      if (this.hoveredShape && oldHoveredShape !== this.hoveredShape) {
-        this.hoveredShape.emit(EInternalEvent.ShapeOver, e, this.hoveredShape);
-      }
-
-      if (oldHoveredShape && !oldHoveredShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-        oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
-        if (this.hoveredShape === oldHoveredShape) {
-          this.hoveredShape = null;
+      if (standaloneHoveredShape) {
+        if (oldHoveredShape && oldHoveredShape !== standaloneHoveredShape) {
+          oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
         }
+        this.hoveredShape = standaloneHoveredShape;
+        this.hoveredShape.emit(EInternalEvent.ShapeOver, e, this.hoveredShape);
+      } else {
+        if (oldHoveredShape) {
+          oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
+        }
+        this.hoveredShape = null;
       }
 
       if (currentRBush.nearestPoint) {
@@ -476,6 +483,9 @@ export class Monitor {
 
       hoveredGroup.emit(EInternalEvent.Select, e);
       this.selectedAnnotationId = hoveredGroup.id;
+      // 选中后原 Annotation.group 会替换为 Draft.group，立即刷新悬浮目标，
+      // 保证即使鼠标尚未移动也能直接命中新草稿及其控制点
+      this._handleMouseOver(e);
     }
 
     this._emitter.emit('rightClick', e, hoveredGroup?.id);

@@ -447,6 +447,24 @@ export class Shape<Style> {
   }
 
   public updateStyle(style: Style) {
+    const prev = this.style as Record<string, any>;
+    const patch = style as Record<string, any>;
+    let changed = false;
+
+    for (const key in patch) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) {
+        const nextVal = patch[key];
+        if (prev[key] !== nextVal || (typeof nextVal === 'object' && nextVal !== null)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    if (!changed) {
+      return;
+    }
+
     this.style = { ...this.style, ...style };
     const nextPad = this._computeScreenPadding();
     if (nextPad !== this._screenPadding) {

@@ -1042,4 +1042,198 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
 
     engine.destroy();
   });
+
+  it('allows hovering, selecting, and dragging control points, control edges, and draft bodies across polygon, rect, line, cuboid, and spline', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '矩形', value: 'r', color: '#ff0000' }], outOfImage: true } as any,
+      line: { labels: [{ key: '线', value: 'l', color: '#0000ff' }], outOfImage: true } as any,
+      polygon: {
+        labels: [{ key: '面', value: 'pg', color: '#ffaa00' }],
+        outOfImage: true,
+        edgeAdsorptive: false,
+      } as any,
+      cuboid: { labels: [{ key: '框3D', value: 'c', color: '#aa00ff' }], outOfImage: true } as any,
+    });
+
+    engine.loadData('polygon', [
+      {
+        id: 'pg-drag',
+        order: 1,
+        type: 'line',
+        label: 'pg',
+        points: [
+          { id: 'pv1', x: 100, y: 100 },
+          { id: 'pv2', x: 260, y: 100 },
+          { id: 'pv3', x: 260, y: 260 },
+          { id: 'pv4', x: 100, y: 260 },
+        ],
+      },
+      {
+        id: 'pg-spline',
+        order: 2,
+        type: 'spline',
+        label: 'pg',
+        points: [
+          { id: 'sv1', x: 500, y: 100 },
+          { id: 'sv2', x: 640, y: 100 },
+          { id: 'sv3', x: 570, y: 220 },
+        ],
+        controlPoints: [
+          { x: 540, y: 80 },
+          { x: 600, y: 80 },
+          { x: 630, y: 160 },
+          { x: 600, y: 200 },
+          { x: 540, y: 200 },
+          { x: 510, y: 160 },
+        ],
+      },
+    ]);
+    engine.loadData('rect', [{ id: 'r-drag', order: 3, x: 320, y: 100, width: 100, height: 80, label: 'r' }]);
+    engine.loadData('line', [
+      {
+        id: 'l-drag',
+        order: 4,
+        type: 'line',
+        label: 'l',
+        points: [
+          { id: 'lv1', x: 100, y: 360 },
+          { id: 'lv2', x: 240, y: 360 },
+        ],
+      },
+    ]);
+    engine.loadData('cuboid', [
+      {
+        id: 'c-drag',
+        order: 5,
+        direction: 'front',
+        label: 'c',
+        front: {
+          tl: { x: 340, y: 340 },
+          tr: { x: 420, y: 340 },
+          br: { x: 420, y: 420 },
+          bl: { x: 340, y: 420 },
+        },
+        back: {
+          tl: { x: 360, y: 320 },
+          tr: { x: 440, y: 320 },
+          br: { x: 440, y: 400 },
+          bl: { x: 360, y: 400 },
+        },
+      },
+    ]);
+
+    const canvas = engine.renderer!.canvas;
+    const mkMouse = (type: string, x: number, y: number, button = 0) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+
+    const rightClickAt = (x: number, y: number) => {
+      canvas.dispatchEvent(mkMouse('mousemove', x, y, 0));
+      engine.context.axis!.resetOffset();
+      canvas.dispatchEvent(mkMouse('mousedown', x, y, 2));
+      canvas.dispatchEvent(mkMouse('mouseup', x, y, 2));
+    };
+
+    const dragFromTo = (x1: number, y1: number, x2: number, y2: number, skipPreMove = false) => {
+      if (!skipPreMove) {
+        canvas.dispatchEvent(mkMouse('mousemove', x1, y1, 0));
+      }
+      engine.context.axis!.resetOffset();
+      canvas.dispatchEvent(mkMouse('mousedown', x1, y1, 0));
+      canvas.dispatchEvent(mkMouse('mousemove', x2, y2, 0));
+      canvas.dispatchEvent(mkMouse('mouseup', x2, y2, 0));
+      engine.context.axis!.resetOffset();
+    };
+
+    // 1. 多边形：右键选中 -> 悬浮控制点 (100,100) 并拖拽到 (70, 80) -> 再拖拽控制边 -> 再取消选中验证归档坐标
+    rightClickAt(180, 180);
+    const polyTool = engine.toolMap.get('polygon')!;
+    expect(polyTool.draft?.id).toBe('pg-drag');
+
+    canvas.dispatchEvent(mkMouse('mousemove', 100, 100, 0));
+    const hoveredPt = engine.context.monitor!.hoveredShape as any;
+    expect(hoveredPt).toBeTruthy();
+    expect(hoveredPt.isMouseOver).toBe(true);
+    expect(hoveredPt.style.stroke).toBe('#fff');
+
+    dragFromTo(100, 100, 70, 80, true);
+    expect(polyTool.draft!.data.points[0].x).toBeCloseTo(70, 1);
+    expect(polyTool.draft!.data.points[0].y).toBeCloseTo(80, 1);
+
+    // 拖拽多边形右侧控制边 (260, 180) -> (290, 180)
+    dragFromTo(260, 180, 290, 180);
+    expect(polyTool.draft!.data.points[1].x).toBeCloseTo(290, 1);
+    expect(polyTool.draft!.data.points[2].x).toBeCloseTo(290, 1);
+
+    // 拖拽多边形整体 (180, 180) -> (190, 195)
+    dragFromTo(180, 180, 190, 195);
+    expect(polyTool.draft!.data.points[0].x).toBeCloseTo(80, 1);
+    expect(polyTool.draft!.data.points[0].y).toBeCloseTo(95, 1);
+
+    // 缩放 2x 后继续拖拽控制点，校验坐标精确同步
+    engine.setScale(2);
+    const scaledPt0 = engine.context.axis!.getScaledCoord({ x: 80, y: 95 });
+    dragFromTo(scaledPt0.x, scaledPt0.y, scaledPt0.x - 20, scaledPt0.y + 10);
+    expect(polyTool.draft!.data.points[0].x).toBeCloseTo(70, 1);
+    expect(polyTool.draft!.data.points[0].y).toBeCloseTo(100, 1);
+
+    // 还原缩放并取消选中
+    engine.setScale(1);
+    rightClickAt(760, 560);
+    expect(polyTool.draft).toBeNull();
+
+    // 2. 矩形：直接右键点在左上角控制点上 -> 不动鼠标直接左键拖拽，也应立即可拖
+    rightClickAt(320, 100);
+    const rectTool = engine.toolMap.get('rect')!;
+    expect(rectTool.draft?.id).toBe('r-drag');
+    expect((engine.context.monitor!.hoveredShape as any)?.isMouseOver).toBe(true);
+    dragFromTo(320, 100, 300, 90, true);
+    expect(rectTool.draft!.data.x).toBeCloseTo(300, 1);
+    expect(rectTool.draft!.data.y).toBeCloseTo(90, 1);
+    expect(rectTool.draft!.data.width).toBeCloseTo(120, 1);
+    expect(rectTool.draft!.data.height).toBeCloseTo(90, 1);
+
+    // 拖拽矩形右边控制边 (420, 135) -> (450, 135)
+    dragFromTo(420, 135, 450, 135);
+    expect(rectTool.draft!.data.width).toBeCloseTo(150, 1);
+    rightClickAt(760, 560);
+    expect(rectTool.draft).toBeNull();
+
+    // 3. 线条：右键选中 -> 拖拽起点控制点 (100, 360) -> (80, 340)
+    rightClickAt(170, 360);
+    const lineTool = engine.toolMap.get('line')!;
+    expect(lineTool.draft?.id).toBe('l-drag');
+    dragFromTo(100, 360, 80, 340);
+    expect(lineTool.draft!.data.points[0].x).toBeCloseTo(80, 1);
+    expect(lineTool.draft!.data.points[0].y).toBeCloseTo(340, 1);
+    rightClickAt(760, 560);
+    expect(lineTool.draft).toBeNull();
+
+    // 4. 立体框：右键选中 -> 拖拽 front-tl 控制点 (340, 340) -> (320, 330)
+    rightClickAt(380, 380);
+    const cuboidTool = engine.toolMap.get('cuboid')!;
+    expect(cuboidTool.draft?.id).toBe('c-drag');
+    dragFromTo(340, 340, 320, 330);
+    expect(cuboidTool.draft!.data.front.tl.x).toBeCloseTo(320, 1);
+    expect(cuboidTool.draft!.data.front.tl.y).toBeCloseTo(330, 1);
+    rightClickAt(760, 560);
+    expect(cuboidTool.draft).toBeNull();
+
+    // 5. 曲线多边形：右键选中 -> 拖拽曲率控制柄 (540, 80) -> (540, 50)，验证控制柄可拖且 Draft.group 仍在 RBush 中
+    rightClickAt(570, 140);
+    expect(polyTool.draft?.id).toBe('pg-spline');
+    dragFromTo(540, 80, 540, 50);
+    expect(polyTool.draft!.data.controlPoints![0].y).toBeCloseTo(50, 1);
+    expect(engine.context.rbush!.all().some((item) => item._group === polyTool.draft!.group)).toBe(true);
+
+    engine.destroy();
+  });
 });
