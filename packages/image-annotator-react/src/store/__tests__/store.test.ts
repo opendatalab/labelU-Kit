@@ -1,8 +1,9 @@
 import React from 'react';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Annotator as ImageAnnotatorClass } from '@labelu/image';
 
+import { AttributePanel } from '../../AttributePanel';
 import { bindEngineToStore } from '../bindEngineToStore';
 import { AnnotatorStoreProvider, useAnnotatorStore } from '../context';
 import { createAnnotatorStore } from '../createAnnotatorStore';
@@ -351,5 +352,78 @@ describe('AnnotatorStoreProvider fine-grained subscriptions', () => {
     expect(footerRenderCount).toBe(1);
     // Panel 订阅 attributePanelCollapsed，仅更新 1 次
     expect(collapsedRenderCount).toBe(2);
+  });
+
+  it('compares annotation mappings structurally without calling JSON.stringify', () => {
+    const store = createAnnotatorStore({
+      samples: [sampleA],
+      config: baseConfig,
+      selectedTool: 'rect',
+    });
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    // 写入数值完全等价的新对象引用，应命中结构相等而不产生幽灵历史记录，且不调用 JSON.stringify
+    store.getState().upsertAnnotation({
+      ...(sampleA.data.rect![0] as any),
+      tool: 'rect',
+    });
+    expect(store.getState().canUndo).toBe(false);
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    // 修改坐标字段，应立即检测到差异并写入历史栈
+    store.getState().upsertAnnotation({
+      ...(sampleA.data.rect![0] as any),
+      x: 999,
+      tool: 'rect',
+    });
+    expect(store.getState().canUndo).toBe(true);
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    stringifySpy.mockRestore();
+  });
+
+  it('virtualizes AttributePanel DOM rows for 2,000 annotations and supports group collapse', () => {
+    const manyRects = Array.from({ length: 2000 }, (_, i) => ({
+      id: `bulk-${i}`,
+      order: i + 1,
+      x: (i % 50) * 20,
+      y: Math.floor(i / 50) * 20,
+      width: 15,
+      height: 15,
+      label: i % 2 === 0 ? 'car' : 'person',
+    }));
+
+    const bigSample: ImageSample = {
+      id: 'sample-bulk',
+      url: 'https://example.com/bulk.jpg',
+      data: {
+        rect: manyRects as any,
+      },
+    };
+
+    const store = createAnnotatorStore({
+      samples: [bigSample],
+      editingSample: bigSample,
+      config: baseConfig,
+      selectedTool: 'rect',
+    });
+
+    const { queryAllByTestId } = render(
+      React.createElement(AnnotatorStoreProvider, { store }, React.createElement(AttributePanel)),
+    );
+
+    const mountedItems = queryAllByTestId('aside-attribute-item');
+    // 2,000 条标注通过虚拟列表裁剪后仅挂载可见窗口 + overscan（远少于 60 条）
+    expect(mountedItems.length).toBeGreaterThan(0);
+    expect(mountedItems.length).toBeLessThan(60);
+
+    // 点击第一个分组头可折叠该分组
+    const groupRows = queryAllByTestId('attribute-group-row');
+    expect(groupRows.length).toBeGreaterThan(0);
+    const beforeFirstText = mountedItems[0].textContent;
+    fireEvent.click(groupRows[0]);
+    const afterItems = queryAllByTestId('aside-attribute-item');
+    expect(afterItems[0]?.textContent).not.toBe(beforeFirstText);
   });
 });

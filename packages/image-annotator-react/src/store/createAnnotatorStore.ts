@@ -133,7 +133,96 @@ export function buildAnnotationsMapping(sample?: ImageSample, preAnnotations?: P
   return mapping;
 }
 
+function areValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+
+  if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!areValuesEqual(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (Array.isArray(b)) {
+    return false;
+  }
+
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+
+  let definedCountA = 0;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i];
+    const valA = objA[key];
+    if (valA === undefined) {
+      continue;
+    }
+    definedCountA += 1;
+    if (!areValuesEqual(valA, objB[key])) {
+      return false;
+    }
+  }
+
+  let definedCountB = 0;
+  for (let i = 0; i < keysB.length; i++) {
+    if (objB[keysB[i]] !== undefined) {
+      definedCountB += 1;
+    }
+  }
+
+  return definedCountA === definedCountB;
+}
+
+function isAnnotationItemEqual(a: any, b: any): boolean {
+  if (a === b) {
+    return true;
+  }
+
+  if (!a || !b) {
+    return false;
+  }
+
+  // 快速短路常见高频标量字段，避免不必要的 Object.keys 遍历与 JSON.stringify 分配
+  if (
+    a.id !== b.id ||
+    a.tool !== b.tool ||
+    a.order !== b.order ||
+    a.label !== b.label ||
+    a.visible !== b.visible ||
+    a.valid !== b.valid ||
+    a.x !== b.x ||
+    a.y !== b.y ||
+    a.width !== b.width ||
+    a.height !== b.height ||
+    a.type !== b.type ||
+    a.sourceId !== b.sourceId ||
+    a.targetId !== b.targetId ||
+    a.direction !== b.direction
+  ) {
+    return false;
+  }
+
+  return areValuesEqual(a, b);
+}
+
 function areAnnotationMappingsEqual(a: AllAnnotationMapping, b: AllAnnotationMapping): boolean {
+  if (a === b) {
+    return true;
+  }
+
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
 
@@ -141,11 +230,12 @@ function areAnnotationMappingsEqual(a: AllAnnotationMapping, b: AllAnnotationMap
     return false;
   }
 
-  for (const key of aKeys) {
+  for (let i = 0; i < aKeys.length; i++) {
+    const key = aKeys[i];
     if (!(key in b)) {
       return false;
     }
-    if (a[key] !== b[key] && JSON.stringify(a[key]) !== JSON.stringify(b[key])) {
+    if (!isAnnotationItemEqual(a[key], b[key])) {
       return false;
     }
   }

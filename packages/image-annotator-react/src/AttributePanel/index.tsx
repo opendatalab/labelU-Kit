@@ -1,14 +1,6 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import styled, { css } from 'styled-components';
-import {
-  AttributeTree,
-  CollapseWrapper,
-  AttributeTreeWrapper,
-  EllipsisText,
-  uid,
-  Tooltip,
-  FlexLayout,
-} from '@labelu/components-react';
+import { AttributeTree, AttributeTreeWrapper, EllipsisText, uid, Tooltip, FlexLayout } from '@labelu/components-react';
 import { useTranslation } from '@labelu/i18n';
 import type {
   EnumerableAttribute,
@@ -74,22 +66,107 @@ const TabHeader = styled.div`
   border-bottom: #e5e5e5 1px solid;
 `;
 
-const AsideWrapper = styled.div``;
+const VIRTUAL_ROW_HEIGHT = 38;
+const VIRTUAL_OVERSCAN = 8;
+
+const VirtualListViewport = styled.div`
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+`;
+
+const VirtualListSpacer = styled.div`
+  position: relative;
+  width: 100%;
+`;
+
+const VirtualRowSlot = styled.div`
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: ${VIRTUAL_ROW_HEIGHT}px;
+`;
+
+const GroupRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  height: ${VIRTUAL_ROW_HEIGHT}px;
+  padding: 0 1rem;
+  cursor: pointer;
+  user-select: none;
+  font-size: 14px;
+  border-bottom: 1px solid #f0f0f0;
+  background-color: #fafafa;
+
+  &:hover {
+    background-color: #f5f5f5;
+  }
+
+  &:hover svg {
+    opacity: 1;
+  }
+`;
+
+const GroupTitle = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  flex: 1;
+`;
+
+const GroupArrow = styled.span<{ collapsed: boolean }>`
+  display: inline-block;
+  font-size: 10px;
+  color: #8c8c8c;
+  transition: transform 0.15s ease;
+  transform: rotate(${({ collapsed }) => (collapsed ? '0deg' : '90deg')});
+`;
+
+const GroupCount = styled.span`
+  font-size: 12px;
+  color: #999;
+  flex-shrink: 0;
+`;
 
 const Content = styled.div<{ activeKey: HeaderType }>`
-  padding: 1rem 0;
+  padding: ${({ activeKey }) => (activeKey === 'label' ? '0' : '1rem 0')};
   flex: 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow: ${({ activeKey }) => (activeKey === 'label' ? 'hidden' : 'auto')};
+  display: flex;
+  flex-direction: column;
 
   & > ${AttributeTreeWrapper} {
     display: ${({ activeKey }) => (activeKey === 'global' ? 'block' : 'none')};
   }
 
-  & > ${CollapseWrapper as any} {
+  & > ${VirtualListViewport} {
     display: ${({ activeKey }) => (activeKey === 'label' ? 'block' : 'none')};
   }
 `;
+
+type FlatVirtualRow =
+  | {
+      kind: 'group';
+      key: string;
+      label: string;
+      labelText: string;
+      count: number;
+      annotations: AnnotationDataInUI[];
+      collapsed: boolean;
+    }
+  | {
+      kind: 'item';
+      key: string;
+      annotation: AnnotationDataInUI;
+      labelText: string;
+      color: string;
+    };
 
 const Footer = styled.div`
   height: 48px;
@@ -239,7 +316,7 @@ export function AttributePanel() {
   // @ts-ignore
   const { t } = useTranslation();
 
-  const { imageAnnotationsGroup, defaultActiveKeys } = useMemo(() => {
+  const { imageAnnotationsGroup } = useMemo(() => {
     const imageAnnotationsGroupByLabel = new Map<string, AnnotationDataInUI[]>();
 
     for (const item of sortedImageAnnotations) {
@@ -254,7 +331,6 @@ export function AttributePanel() {
 
     return {
       imageAnnotationsGroup: imageAnnotationsGroupByLabel,
-      defaultActiveKeys: Array.from(imageAnnotationsGroupByLabel.keys()),
     };
   }, [sortedImageAnnotations]);
 
@@ -401,45 +477,127 @@ export function AttributePanel() {
     }
   };
 
-  const collapseItems = useMemo(
-    () =>
-      Array.from(imageAnnotationsGroup).map(([label, _annotations]) => {
-        const found = labelMapping[_annotations[0].tool]?.[label] ?? preLabelMapping?.[_annotations[0].tool]?.[label];
-        const labelText = found ? found?.key ?? label : label;
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
 
-        return {
-          label: (
-            <Header>
-              <EllipsisText maxWidth={180} title={labelText}>
-                <div>{labelText}</div>
-              </EllipsisText>
+  // 切换样本时重置折叠与滚动位置
+  useEffect(() => {
+    setCollapsedGroups(new Set());
+    setScrollTop(0);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [currentSample?.id]);
 
-              <AttributeAction annotations={_annotations} showEdit={false} />
-            </Header>
-          ),
-          key: label,
-          children: (
-            <AsideWrapper>
-              {_annotations.map((item) => {
-                const labelOfAnnotation = labelMapping[item.tool]?.[label] ?? preLabelMapping?.[item.tool]?.[label];
+  // 监听虚拟滚动视口高度
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) {
+      return;
+    }
 
-                return (
-                  <AsideAttributeItem
-                    key={item.id}
-                    active={item.id === selectedAnnotationId}
-                    order={item.order}
-                    annotation={item}
-                    labelText={labelOfAnnotation?.key ?? item.label ?? DEFAULT_LABEL_TEXT}
-                    color={labelOfAnnotation?.color ?? DEFAULT_LABEL_COLOR}
-                  />
-                );
-              })}
-            </AsideWrapper>
-          ),
-        };
-      }),
-    [imageAnnotationsGroup, labelMapping, preLabelMapping, selectedAnnotationId],
+    const updateHeight = () => {
+      if (el.clientHeight > 0) {
+        setViewportHeight(el.clientHeight);
+      }
+    };
+
+    updateHeight();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+  }, [activeKey, collapsed]);
+
+  const toggleGroupCollapsed = useCallback((label: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) {
+        next.delete(label);
+      } else {
+        next.add(label);
+      }
+      return next;
+    });
+  }, []);
+
+  // 将分组头与展开的标注项扁平化，按固定行高进行虚拟化渲染（10,000+ 标注仅挂载 ~30 个 DOM 节点）
+  const flatRows = useMemo<FlatVirtualRow[]>(() => {
+    const rows: FlatVirtualRow[] = [];
+
+    imageAnnotationsGroup.forEach((_annotations, label) => {
+      const firstTool = _annotations[0].tool;
+      const found = labelMapping[firstTool]?.[label] ?? preLabelMapping?.[firstTool]?.[label];
+      const labelText = found ? found?.key ?? label : label;
+      const isGroupCollapsed = collapsedGroups.has(label);
+
+      rows.push({
+        kind: 'group',
+        key: `group:${label}`,
+        label,
+        labelText,
+        count: _annotations.length,
+        annotations: _annotations,
+        collapsed: isGroupCollapsed,
+      });
+
+      if (!isGroupCollapsed) {
+        for (let i = 0; i < _annotations.length; i++) {
+          const item = _annotations[i];
+          const labelOfAnnotation = labelMapping[item.tool]?.[label] ?? preLabelMapping?.[item.tool]?.[label];
+          rows.push({
+            kind: 'item',
+            key: item.id,
+            annotation: item,
+            labelText: labelOfAnnotation?.key ?? item.label ?? DEFAULT_LABEL_TEXT,
+            color: labelOfAnnotation?.color ?? DEFAULT_LABEL_COLOR,
+          });
+        }
+      }
+    });
+
+    return rows;
+  }, [imageAnnotationsGroup, labelMapping, preLabelMapping, collapsedGroups]);
+
+  // 选中标注变化时自动滚动到可见区
+  useEffect(() => {
+    if (!selectedAnnotationId || activeKey !== 'label') {
+      return;
+    }
+
+    const index = flatRows.findIndex((row) => row.kind === 'item' && row.annotation.id === selectedAnnotationId);
+    if (index === -1 || !scrollRef.current) {
+      return;
+    }
+
+    const el = scrollRef.current;
+    const viewH = el.clientHeight > 0 ? el.clientHeight : viewportHeight;
+    const rowTop = index * VIRTUAL_ROW_HEIGHT;
+    const rowBottom = rowTop + VIRTUAL_ROW_HEIGHT;
+
+    if (rowTop < el.scrollTop || rowBottom > el.scrollTop + viewH) {
+      const nextTop = Math.max(0, rowTop - viewH / 2 + VIRTUAL_ROW_HEIGHT / 2);
+      el.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+  }, [selectedAnnotationId, flatRows, activeKey, viewportHeight]);
+
+  const handleListScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+  }, []);
+
+  const totalHeight = flatRows.length * VIRTUAL_ROW_HEIGHT;
+  const effectiveViewportHeight = viewportHeight > 0 ? viewportHeight : 600;
+  const startIndex = Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN);
+  const endIndex = Math.min(
+    flatRows.length,
+    Math.ceil((scrollTop + effectiveViewportHeight) / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN,
   );
+  const visibleRows = flatRows.slice(startIndex, endIndex);
 
   return (
     <Wrapper collapsed={collapsed}>
@@ -460,7 +618,45 @@ export function AttributePanel() {
       </TabHeader>
       <Content activeKey={activeKey}>
         <AttributeTree disabled={disabled} data={flatGlobalTagAnnotations} config={globals} onChange={handleOnChange} />
-        <CollapseWrapper defaultActiveKey={defaultActiveKeys} items={collapseItems} />
+        <VirtualListViewport ref={scrollRef} onScroll={handleListScroll} data-testid="attribute-virtual-list">
+          <VirtualListSpacer style={{ height: `${totalHeight}px` }}>
+            {visibleRows.map((row, idx) => {
+              const rowIndex = startIndex + idx;
+              const top = rowIndex * VIRTUAL_ROW_HEIGHT;
+
+              if (row.kind === 'group') {
+                return (
+                  <VirtualRowSlot key={row.key} style={{ transform: `translateY(${top}px)` }}>
+                    <GroupRow onClick={() => toggleGroupCollapsed(row.label)} data-testid="attribute-group-row">
+                      <GroupTitle>
+                        <GroupArrow collapsed={row.collapsed}>▸</GroupArrow>
+                        <EllipsisText maxWidth={145} title={row.labelText}>
+                          <div>{row.labelText}</div>
+                        </EllipsisText>
+                        <GroupCount>({row.count})</GroupCount>
+                      </GroupTitle>
+                      <Header onClick={(e) => e.stopPropagation()}>
+                        <AttributeAction annotations={row.annotations} showEdit={false} />
+                      </Header>
+                    </GroupRow>
+                  </VirtualRowSlot>
+                );
+              }
+
+              return (
+                <VirtualRowSlot key={row.key} style={{ transform: `translateY(${top}px)` }}>
+                  <AsideAttributeItem
+                    active={row.annotation.id === selectedAnnotationId}
+                    order={row.annotation.order}
+                    annotation={row.annotation}
+                    labelText={row.labelText}
+                    color={row.color}
+                  />
+                </VirtualRowSlot>
+              );
+            })}
+          </VirtualListSpacer>
+        </VirtualListViewport>
       </Content>
       <ClearAction onClear={handleClear} disabled={disabled} />
     </Wrapper>

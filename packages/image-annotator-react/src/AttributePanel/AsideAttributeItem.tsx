@@ -1,5 +1,5 @@
 import styled, { css } from 'styled-components';
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { EllipsisText } from '@labelu/components-react';
 import type { AnnotationData, ToolName } from '@labelu/image';
 
@@ -94,8 +94,11 @@ const StyledVisibilityOffIcon = styled(VisibilityOffIcon)`
 const AsideAttributeWrapper = styled.div<{ active?: boolean }>`
   display: flex;
   flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 38px;
   gap: 0.5rem;
-  padding: 0.5rem 1rem 0.5rem 2rem;
+  padding: 0 1rem 0 2rem;
   cursor: pointer;
 
   &:hover svg {
@@ -192,6 +195,7 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
   }, [annotation, annotations]);
 
   const handleEditClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
     engine?.selectAnnotation(annotation!.tool, annotation!.id);
     const secondaryEditable =
       typeof requestEdit === 'function'
@@ -275,7 +279,8 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
         {visible && <VisibilityIcon onClick={toggleOneVisibility(false)} />}
         {!visible && <StyledVisibilityOffIcon onClick={toggleOneVisibility(true)} />}
         <DeleteIcon
-          onClick={() => {
+          onClick={(e) => {
+            e.stopPropagation();
             if (disabled || !requestEditable()) {
               return;
             }
@@ -295,7 +300,8 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
       {visible && <VisibilityIcon onClick={toggleBatchVisibility(false)} />}
       {!visible && <StyledVisibilityOffIcon onClick={toggleBatchVisibility(true)} />}
       <DeleteIcon
-        onClick={() => {
+        onClick={(e) => {
+          e.stopPropagation();
           if (disabled || !requestEditable()) {
             return;
           }
@@ -310,12 +316,19 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
   );
 }
 
-export default function AsideAttributeItem({ annotation, active, order, labelText, color }: AttributeItemProps) {
+const AsideAttributeItem = memo(function AsideAttributeItem({
+  annotation,
+  active,
+  order,
+  labelText,
+  color,
+}: AttributeItemProps) {
   const engine = useAnnotatorStore((s) => s.engine);
   const ToolIcon = ToolIconMapping[annotation.tool as ToolName] ?? UnknownIcon;
 
   return (
     <AsideAttributeWrapper
+      data-testid="aside-attribute-item"
       color={color}
       active={active}
       onClick={() => {
@@ -334,4 +347,6 @@ export default function AsideAttributeItem({ annotation, active, order, labelTex
       </Header>
     </AsideAttributeWrapper>
   );
-}
+});
+
+export default AsideAttributeItem;
