@@ -201,6 +201,7 @@ export function ToolWrapper<
     public refresh() {
       this.clearDrawing();
       this.setupShapes();
+      this._context?.markDirty({ static: true });
     }
 
     public deactivate(): void {
@@ -217,6 +218,7 @@ export function ToolWrapper<
       if (this.draft) {
         this.deleteDraft();
       }
+      this._context?.markDirty({ static: true, draft: true });
     }
 
     public get data() {

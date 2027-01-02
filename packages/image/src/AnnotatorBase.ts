@@ -66,6 +66,8 @@ export class AnnotatorBase {
 
   private _cachedTextLabels: TextLabelSpec[] = [];
 
+  private _staticVersion = 0;
+
   constructor(params: AnnotatorOptions) {
     const { container } = params;
 
@@ -230,9 +232,9 @@ export class AnnotatorBase {
 
       const bgState = backgroundRenderer ? backgroundRenderer.getRenderState() : null;
 
-      // 仅在静态层或视图发生变更时重建静态图元和文本标签列表；
-      // 单纯移动十字光标时复用已收集的静态命令缓存，大幅减少 JS 热路径分配
-      if (this._dirty.static || this._dirty.view) {
+      // 仅在静态层发生增删改或样式变化时重建原始坐标系下的静态命令与文本标签缓存；
+      // 平移/缩放（view）和十字光标移动（cursor）完全复用持久化静态命令与 GPU VBO！
+      if (this._dirty.static) {
         const annotations: Annotation<any, any>[] = [];
 
         tools.forEach((tool) => {
@@ -247,20 +249,21 @@ export class AnnotatorBase {
 
         const staticCommands: DrawCommand[] = [];
         for (let i = 0; i < annotations.length; i++) {
-          collectShapeCommands(annotations[i].group, staticCommands);
+          collectShapeCommands(annotations[i].group, staticCommands, 'origin');
         }
 
         this._cachedStaticCommands = staticCommands;
         this._cachedTextLabels = collectTextLabels(annotations);
+        this._staticVersion += 1;
       }
 
-      // 收集草稿、绘制中的草图与吸附预设点
+      // 收集草稿、绘制中的草图与吸附预设点（屏幕坐标）
       const overlayCommands: DrawCommand[] = [];
       let activeDraft: any = null;
 
       tools.forEach((tool) => {
         if (tool.sketch) {
-          collectShapeCommands(tool.sketch, overlayCommands);
+          collectShapeCommands(tool.sketch, overlayCommands, 'screen');
         }
         if (tool.draft) {
           activeDraft = tool.draft;
@@ -268,19 +271,28 @@ export class AnnotatorBase {
       });
 
       if (activeDraft?.group) {
-        collectShapeCommands(activeDraft.group, overlayCommands);
+        collectShapeCommands(activeDraft.group, overlayCommands, 'screen');
       }
 
       if (rbush?.nearestPoint) {
-        collectShapeCommands(rbush.nearestPoint, overlayCommands);
+        collectShapeCommands(rbush.nearestPoint, overlayCommands, 'screen');
       }
 
       const { cursor, customCursorRender } = resolveCursorRender(cursorManager, renderer.ratio);
+      const currentAxis = this.axis;
 
       renderer.renderFrame({
         width: renderer.options.width,
         height: renderer.options.height,
         dpr: renderer.ratio,
+        viewOffset: {
+          x: currentAxis?.offsetX ?? 0,
+          y: currentAxis?.offsetY ?? 0,
+        },
+        viewScale: currentAxis?.scale ?? 1,
+        staticVersion: this._staticVersion,
+        staticCoordinateSpace: 'origin',
+        maxVisibleLabels: this.config?.maxVisibleLabels ?? 500,
         background: bgState,
         staticCommands: this._cachedStaticCommands,
         overlayCommands,

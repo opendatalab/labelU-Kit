@@ -1,6 +1,6 @@
 import { DEFAULT_BACKGROUND_COLOR } from '../constant';
 import { parseColorRGBA } from './color.util';
-import { computeArrowTriangle, triangulatePolygon } from './geometry.util';
+import { computeArrowWingOffsets, triangulatePolygon } from './geometry.util';
 import { TextAtlas } from './TextAtlas';
 import type {
   ActiveBackendType,
@@ -44,6 +44,17 @@ interface CompiledProgram {
   program: WebGLProgram;
   uniforms: Record<string, WebGLUniformLocation | null>;
 }
+
+type StaticGpuBatch =
+  | { kind: 'rect'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
+  | { kind: 'point'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
+  | { kind: 'triangle'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; vertexCount: number }
+  | { kind: 'polyline'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number };
+
+const ZERO_OFFSET = { x: 0, y: 0 };
+const LABEL_LOD_DENSE_THRESHOLD = 200;
+const LABEL_LOD_MIN_SCREEN_PX = 20;
+const LABEL_COARSE_CULL_MARGIN = 256;
 
 export interface WebGL2BackendOptions {
   container: HTMLElement;
@@ -134,7 +145,9 @@ export class WebGL2Backend implements IRenderBackend {
 
   private _polylineVao!: WebGLVertexArrayObject;
 
-  private _polylineVbo!: WebGLBuffer;
+  private _polylineQuadVbo!: WebGLBuffer;
+
+  private _polylineInstVbo!: WebGLBuffer;
 
   private _textVao!: WebGLVertexArrayObject;
 
@@ -142,7 +155,14 @@ export class WebGL2Backend implements IRenderBackend {
 
   private _textInstVbo!: WebGLBuffer;
 
-  // 可复用 CPU 暂存数组，减少 GC
+  // 持久化静态层 GPU 批次（仅在 staticVersion 变更时重建，平移/缩放/光标移动零上传）
+  private _staticBatches: StaticGpuBatch[] = [];
+
+  private _uploadedStaticVersion = -1;
+
+  private _staticCoordSpace: 'origin' | 'screen' = 'origin';
+
+  // 可复用 CPU 暂存数组与固定大小类型化数组，减少热路径 GC
   private _rectScratch: number[] = [];
 
   private _pointScratch: number[] = [];
@@ -150,6 +170,12 @@ export class WebGL2Backend implements IRenderBackend {
   private _triScratch: number[] = [];
 
   private _polylineScratch: number[] = [];
+
+  private _bgVerts = new Float32Array(24);
+
+  private _cursorBarVerts = new Float32Array(12 * 8);
+
+  private _cursorDotVerts = new Float32Array(13);
 
   private _onContextLostCb?: () => void;
 
@@ -222,6 +248,8 @@ export class WebGL2Backend implements IRenderBackend {
     this._contextLost = true;
     this._imageTiles = [];
     this._atlasTextures = [];
+    this._staticBatches = [];
+    this._uploadedStaticVersion = -1;
     this._onContextLostCb?.();
   };
 
@@ -229,6 +257,8 @@ export class WebGL2Backend implements IRenderBackend {
     this._contextLost = false;
     try {
       this._initGpuResources();
+      this._staticBatches = [];
+      this._uploadedStaticVersion = -1;
       if (this._image) {
         this._uploadImageTiles(this._image);
       }
@@ -326,15 +356,52 @@ export class WebGL2Backend implements IRenderBackend {
       this._renderBackground(frame.background, frame.width, frame.height);
     }
 
-    // 3. 静态标注 Pass（按 order 严格保序 + 连续同类合批）
-    this._renderCommandList(frame.staticCommands, frame.width, frame.height, frame.dpr);
+    // 3. 静态标注 Pass（支持持久化 GPU VBO + u_viewOffset/u_viewScale 实时变换）
+    const viewOffset = frame.viewOffset ?? ZERO_OFFSET;
+    const viewScale = frame.viewScale ?? 1;
 
-    // 4. 草稿 / 绘制中草图 / 吸附点 Pass
-    this._renderCommandList(frame.overlayCommands, frame.width, frame.height, frame.dpr);
+    if (typeof frame.staticVersion === 'number') {
+      if (frame.staticVersion !== this._uploadedStaticVersion) {
+        this._rebuildStaticBatches(frame.staticCommands);
+        this._uploadedStaticVersion = frame.staticVersion;
+        this._staticCoordSpace = frame.staticCoordinateSpace ?? 'origin';
+      }
+      const staticOx = this._staticCoordSpace === 'origin' ? viewOffset.x : 0;
+      const staticOy = this._staticCoordSpace === 'origin' ? viewOffset.y : 0;
+      const staticScale = this._staticCoordSpace === 'origin' ? viewScale : 1;
+      this._drawStaticBatches(frame.width, frame.height, frame.dpr, staticOx, staticOy, staticScale);
+    } else {
+      const staticSpace = frame.staticCoordinateSpace ?? 'screen';
+      const staticOx = staticSpace === 'origin' ? viewOffset.x : 0;
+      const staticOy = staticSpace === 'origin' ? viewOffset.y : 0;
+      const staticScale = staticSpace === 'origin' ? viewScale : 1;
+      this._renderCommandList(
+        frame.staticCommands,
+        frame.width,
+        frame.height,
+        frame.dpr,
+        staticOx,
+        staticOy,
+        staticScale,
+      );
+    }
 
-    // 5. 文本图集 Pass（Instanced Textured Quads，支持旋转）
+    // 4. 草稿 / 绘制中草图 / 吸附点 Pass（屏幕坐标）
+    if (frame.overlayCommands.length > 0) {
+      this._renderCommandList(frame.overlayCommands, frame.width, frame.height, frame.dpr, 0, 0, 1);
+    }
+
+    // 5. 文本图集 Pass（序号拆分子图 + 视口/密度 LOD + Instanced Textured Quads）
     if (frame.textLabels.length > 0) {
-      this._renderTextLabels(frame.textLabels, frame.width, frame.height);
+      this._renderTextLabels(
+        frame.textLabels,
+        frame.width,
+        frame.height,
+        frame.dpr,
+        viewOffset,
+        viewScale,
+        frame.maxVisibleLabels ?? 500,
+      );
     }
 
     // 6. 光标 Pass
@@ -354,6 +421,7 @@ export class WebGL2Backend implements IRenderBackend {
 
     if (!this._contextLost) {
       const gl = this._gl;
+      this._clearStaticBatches();
       this._clearImageTiles();
       for (const tex of this._atlasTextures) {
         if (tex) {
@@ -369,7 +437,8 @@ export class WebGL2Backend implements IRenderBackend {
         this._pointQuadVbo,
         this._pointInstVbo,
         this._triVbo,
-        this._polylineVbo,
+        this._polylineQuadVbo,
+        this._polylineInstVbo,
         this._textQuadVbo,
         this._textInstVbo,
       ];
@@ -399,6 +468,9 @@ export class WebGL2Backend implements IRenderBackend {
           gl.deleteProgram(p.program);
         }
       }
+    } else {
+      this._staticBatches = [];
+      this._uploadedStaticVersion = -1;
     }
 
     this._textAtlas.destroy();
@@ -422,14 +494,27 @@ export class WebGL2Backend implements IRenderBackend {
       'u_contrast',
       'u_saturation',
     ]);
-    this._rectProg = this._compileProgram(RECT_SDF_VERTEX_SHADER, RECT_SDF_FRAGMENT_SHADER, ['u_resolution', 'u_dpr']);
-    this._pointProg = this._compileProgram(POINT_SDF_VERTEX_SHADER, POINT_SDF_FRAGMENT_SHADER, [
+    this._rectProg = this._compileProgram(RECT_SDF_VERTEX_SHADER, RECT_SDF_FRAGMENT_SHADER, [
       'u_resolution',
+      'u_viewOffset',
+      'u_viewScale',
       'u_dpr',
     ]);
-    this._triProg = this._compileProgram(TRIANGLE_FILL_VERTEX_SHADER, TRIANGLE_FILL_FRAGMENT_SHADER, ['u_resolution']);
+    this._pointProg = this._compileProgram(POINT_SDF_VERTEX_SHADER, POINT_SDF_FRAGMENT_SHADER, [
+      'u_resolution',
+      'u_viewOffset',
+      'u_viewScale',
+      'u_dpr',
+    ]);
+    this._triProg = this._compileProgram(TRIANGLE_FILL_VERTEX_SHADER, TRIANGLE_FILL_FRAGMENT_SHADER, [
+      'u_resolution',
+      'u_viewOffset',
+      'u_viewScale',
+    ]);
     this._polylineProg = this._compileProgram(POLYLINE_VERTEX_SHADER, POLYLINE_FRAGMENT_SHADER, [
       'u_resolution',
+      'u_viewOffset',
+      'u_viewScale',
       'u_dpr',
     ]);
     this._textProg = this._compileProgram(TEXT_ATLAS_VERTEX_SHADER, TEXT_ATLAS_FRAGMENT_SHADER, [
@@ -447,82 +532,30 @@ export class WebGL2Backend implements IRenderBackend {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
 
-    // 2. Instanced Rect VAO (stride = 14 floats = 56 bytes)
-    this._rectVao = gl.createVertexArray()!;
+    // 2. Instanced Rect Quad VBO + Streaming VAO (stride = 14 floats = 56 bytes)
     this._rectQuadVbo = gl.createBuffer()!;
-    this._rectInstVbo = gl.createBuffer()!;
-    gl.bindVertexArray(this._rectVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this._rectQuadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.vertexAttribDivisor(0, 0);
+    this._rectInstVbo = gl.createBuffer()!;
+    this._rectVao = this._createRectVao(this._rectInstVbo);
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._rectInstVbo);
-    const rectStride = 14 * 4;
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, rectStride, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, rectStride, 4 * 4);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, rectStride, 8 * 4);
-    gl.vertexAttribDivisor(3, 1);
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, rectStride, 12 * 4);
-    gl.vertexAttribDivisor(4, 1);
-
-    // 3. Instanced Point VAO (stride = 13 floats = 52 bytes)
-    this._pointVao = gl.createVertexArray()!;
+    // 3. Instanced Point Quad VBO + Streaming VAO (stride = 13 floats = 52 bytes)
     this._pointQuadVbo = gl.createBuffer()!;
-    this._pointInstVbo = gl.createBuffer()!;
-    gl.bindVertexArray(this._pointVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this._pointQuadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, 1]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.vertexAttribDivisor(0, 0);
+    this._pointInstVbo = gl.createBuffer()!;
+    this._pointVao = this._createPointVao(this._pointInstVbo);
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._pointInstVbo);
-    const pointStride = 13 * 4;
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, pointStride, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, pointStride, 3 * 4);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, pointStride, 7 * 4);
-    gl.vertexAttribDivisor(3, 1);
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, pointStride, 11 * 4);
-    gl.vertexAttribDivisor(4, 1);
-
-    // 4. Triangle Fill VAO (stride = 6 floats = 24 bytes)
-    this._triVao = gl.createVertexArray()!;
+    // 4. Triangle Fill Streaming VAO (stride = 8 floats = 32 bytes: a_pos, a_offsetPx, a_color)
     this._triVbo = gl.createBuffer()!;
-    gl.bindVertexArray(this._triVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._triVbo);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+    this._triVao = this._createTriVao(this._triVbo);
 
-    // 5. Polyline VAO (stride = 11 floats = 44 bytes)
-    this._polylineVao = gl.createVertexArray()!;
-    this._polylineVbo = gl.createBuffer()!;
-    gl.bindVertexArray(this._polylineVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._polylineVbo);
-    const polyStride = 11 * 4;
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, polyStride, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, polyStride, 2 * 4);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, polyStride, 6 * 4);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, polyStride, 7 * 4);
+    // 5. Instanced Polyline Segment Quad VBO + Streaming VAO (stride = 12 floats = 48 bytes)
+    this._polylineQuadVbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._polylineQuadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 1, -1, 0, 1, 1, -1, 1, 1, 0, 1]), gl.STATIC_DRAW);
+    this._polylineInstVbo = gl.createBuffer()!;
+    this._polylineVao = this._createPolylineVao(this._polylineInstVbo);
 
     // 6. Instanced Text Atlas VAO (stride = 10 floats = 40 bytes)
     this._textVao = gl.createVertexArray()!;
@@ -552,6 +585,100 @@ export class WebGL2Backend implements IRenderBackend {
     gl.vertexAttribDivisor(3, 1);
 
     gl.bindVertexArray(null);
+  }
+
+  private _createRectVao(instBuffer: WebGLBuffer): WebGLVertexArrayObject {
+    const gl = this._gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._rectQuadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, instBuffer);
+    const rectStride = 14 * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, rectStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, rectStride, 4 * 4);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, rectStride, 8 * 4);
+    gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, rectStride, 12 * 4);
+    gl.vertexAttribDivisor(4, 1);
+    gl.bindVertexArray(null);
+    return vao;
+  }
+
+  private _createPointVao(instBuffer: WebGLBuffer): WebGLVertexArrayObject {
+    const gl = this._gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._pointQuadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, instBuffer);
+    const pointStride = 13 * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, pointStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, pointStride, 3 * 4);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, pointStride, 7 * 4);
+    gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, pointStride, 11 * 4);
+    gl.vertexAttribDivisor(4, 1);
+    gl.bindVertexArray(null);
+    return vao;
+  }
+
+  private _createTriVao(vertBuffer: WebGLBuffer): WebGLVertexArrayObject {
+    const gl = this._gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertBuffer);
+    const stride = 8 * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 2 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 4 * 4);
+    gl.bindVertexArray(null);
+    return vao;
+  }
+
+  private _createPolylineVao(instBuffer: WebGLBuffer): WebGLVertexArrayObject {
+    const gl = this._gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._polylineQuadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, instBuffer);
+    const stride = 12 * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 4 * 4);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 8 * 4);
+    gl.vertexAttribDivisor(3, 1);
+    gl.bindVertexArray(null);
+    return vao;
   }
 
   private _compileProgram(vsSource: string, fsSource: string, uniformNames: string[]): CompiledProgram {
@@ -707,38 +834,37 @@ export class WebGL2Backend implements IRenderBackend {
     gl.bindVertexArray(this._imageVao);
     gl.activeTexture(gl.TEXTURE0);
 
+    const verts = this._bgVerts;
     for (const tile of this._imageTiles) {
       const p00 = transformPoint(tile.x0, tile.y0);
       const p10 = transformPoint(tile.x1, tile.y0);
       const p01 = transformPoint(tile.x0, tile.y1);
       const p11 = transformPoint(tile.x1, tile.y1);
 
-      const verts = new Float32Array([
-        p00[0],
-        p00[1],
-        0,
-        0,
-        p10[0],
-        p10[1],
-        1,
-        0,
-        p01[0],
-        p01[1],
-        0,
-        1,
-        p10[0],
-        p10[1],
-        1,
-        0,
-        p11[0],
-        p11[1],
-        1,
-        1,
-        p01[0],
-        p01[1],
-        0,
-        1,
-      ]);
+      verts[0] = p00[0];
+      verts[1] = p00[1];
+      verts[2] = 0;
+      verts[3] = 0;
+      verts[4] = p10[0];
+      verts[5] = p10[1];
+      verts[6] = 1;
+      verts[7] = 0;
+      verts[8] = p01[0];
+      verts[9] = p01[1];
+      verts[10] = 0;
+      verts[11] = 1;
+      verts[12] = p10[0];
+      verts[13] = p10[1];
+      verts[14] = 1;
+      verts[15] = 0;
+      verts[16] = p11[0];
+      verts[17] = p11[1];
+      verts[18] = 1;
+      verts[19] = 1;
+      verts[20] = p01[0];
+      verts[21] = p01[1];
+      verts[22] = 0;
+      verts[23] = 1;
 
       gl.bindTexture(gl.TEXTURE_2D, tile.texture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magFilter);
@@ -750,13 +876,28 @@ export class WebGL2Backend implements IRenderBackend {
     gl.bindVertexArray(null);
   }
 
-  // ==================== 矢量命令合批渲染（严格保序） ====================
+  // ==================== 持久化静态层 GPU 批次 ====================
 
-  private _renderCommandList(commands: DrawCommand[], width: number, height: number, dpr: number) {
+  private _clearStaticBatches() {
+    if (!this._contextLost) {
+      const gl = this._gl;
+      for (let i = 0; i < this._staticBatches.length; i++) {
+        const batch = this._staticBatches[i];
+        gl.deleteVertexArray(batch.vao);
+        gl.deleteBuffer(batch.buffer);
+      }
+    }
+    this._staticBatches = [];
+    this._uploadedStaticVersion = -1;
+  }
+
+  private _rebuildStaticBatches(commands: DrawCommand[]) {
+    this._clearStaticBatches();
     if (commands.length === 0) {
       return;
     }
 
+    const gl = this._gl;
     let i = 0;
     while (i < commands.length) {
       const kind = commands[i].kind;
@@ -766,30 +907,122 @@ export class WebGL2Backend implements IRenderBackend {
       }
 
       if (kind === 'rect') {
-        this._flushRects(commands, i, end, width, height, dpr);
+        const count = this._packRects(commands, i, end, this._rectScratch);
+        if (count > 0) {
+          const buffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._rectScratch), gl.STATIC_DRAW);
+          const vao = this._createRectVao(buffer);
+          this._staticBatches.push({ kind: 'rect', vao, buffer, count });
+        }
       } else if (kind === 'point') {
-        this._flushPoints(commands, i, end, width, height, dpr);
+        const count = this._packPoints(commands, i, end, this._pointScratch);
+        if (count > 0) {
+          const buffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._pointScratch), gl.STATIC_DRAW);
+          const vao = this._createPointVao(buffer);
+          this._staticBatches.push({ kind: 'point', vao, buffer, count });
+        }
       } else if (kind === 'polygonFill') {
-        this._flushPolygonFills(commands, i, end, width, height);
+        const vertexCount = this._packPolygonFills(commands, i, end, this._triScratch);
+        if (vertexCount > 0) {
+          const buffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._triScratch), gl.STATIC_DRAW);
+          const vao = this._createTriVao(buffer);
+          this._staticBatches.push({ kind: 'triangle', vao, buffer, vertexCount });
+        }
       } else if (kind === 'polyline') {
-        this._flushPolylines(commands, i, end, width, height, dpr);
+        const { segCount, arrowVertexCount } = this._packPolylines(
+          commands,
+          i,
+          end,
+          this._polylineScratch,
+          this._triScratch,
+        );
+        if (segCount > 0) {
+          const buffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._polylineScratch), gl.STATIC_DRAW);
+          const vao = this._createPolylineVao(buffer);
+          this._staticBatches.push({ kind: 'polyline', vao, buffer, count: segCount });
+        }
+        if (arrowVertexCount > 0) {
+          const buffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._triScratch), gl.STATIC_DRAW);
+          const vao = this._createTriVao(buffer);
+          this._staticBatches.push({ kind: 'triangle', vao, buffer, vertexCount: arrowVertexCount });
+        }
       }
 
       i = end;
     }
   }
 
-  private _flushRects(commands: DrawCommand[], start: number, end: number, width: number, height: number, dpr: number) {
-    const data = this._rectScratch;
-    data.length = 0;
-    let count = 0;
+  private _drawStaticBatches(
+    width: number,
+    height: number,
+    dpr: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    if (this._staticBatches.length === 0) {
+      return;
+    }
 
+    const gl = this._gl;
+    for (let i = 0; i < this._staticBatches.length; i++) {
+      const batch = this._staticBatches[i];
+      if (batch.kind === 'rect') {
+        gl.useProgram(this._rectProg.program);
+        gl.uniform2f(this._rectProg.uniforms.u_resolution, width, height);
+        gl.uniform2f(this._rectProg.uniforms.u_viewOffset, offsetX, offsetY);
+        gl.uniform1f(this._rectProg.uniforms.u_viewScale, scale);
+        gl.uniform1f(this._rectProg.uniforms.u_dpr, dpr);
+        gl.bindVertexArray(batch.vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, batch.count);
+      } else if (batch.kind === 'point') {
+        gl.useProgram(this._pointProg.program);
+        gl.uniform2f(this._pointProg.uniforms.u_resolution, width, height);
+        gl.uniform2f(this._pointProg.uniforms.u_viewOffset, offsetX, offsetY);
+        gl.uniform1f(this._pointProg.uniforms.u_viewScale, scale);
+        gl.uniform1f(this._pointProg.uniforms.u_dpr, dpr);
+        gl.bindVertexArray(batch.vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, batch.count);
+      } else if (batch.kind === 'triangle') {
+        gl.useProgram(this._triProg.program);
+        gl.uniform2f(this._triProg.uniforms.u_resolution, width, height);
+        gl.uniform2f(this._triProg.uniforms.u_viewOffset, offsetX, offsetY);
+        gl.uniform1f(this._triProg.uniforms.u_viewScale, scale);
+        gl.bindVertexArray(batch.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, batch.vertexCount);
+      } else if (batch.kind === 'polyline') {
+        gl.useProgram(this._polylineProg.program);
+        gl.uniform2f(this._polylineProg.uniforms.u_resolution, width, height);
+        gl.uniform2f(this._polylineProg.uniforms.u_viewOffset, offsetX, offsetY);
+        gl.uniform1f(this._polylineProg.uniforms.u_viewScale, scale);
+        gl.uniform1f(this._polylineProg.uniforms.u_dpr, dpr);
+        gl.bindVertexArray(batch.vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, batch.count);
+      }
+    }
+    gl.bindVertexArray(null);
+  }
+
+  // ==================== 矢量命令打包与流式渲染（草稿/兼容模式） ====================
+
+  private _packRects(commands: DrawCommand[], start: number, end: number, out: number[]): number {
+    out.length = 0;
+    let count = 0;
     for (let i = start; i < end; i++) {
       const item = (commands[i] as { kind: 'rect'; item: RectRenderItem }).item;
       if (item.opacity <= 0) {
         continue;
       }
-      data.push(
+      out.push(
         item.x,
         item.y,
         item.width,
@@ -807,41 +1040,18 @@ export class WebGL2Backend implements IRenderBackend {
       );
       count++;
     }
-
-    if (count === 0) {
-      return;
-    }
-
-    const gl = this._gl;
-    gl.useProgram(this._rectProg.program);
-    gl.uniform2f(this._rectProg.uniforms.u_resolution, width, height);
-    gl.uniform1f(this._rectProg.uniforms.u_dpr, dpr);
-
-    gl.bindVertexArray(this._rectVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._rectInstVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
-    gl.bindVertexArray(null);
+    return count;
   }
 
-  private _flushPoints(
-    commands: DrawCommand[],
-    start: number,
-    end: number,
-    width: number,
-    height: number,
-    dpr: number,
-  ) {
-    const data = this._pointScratch;
-    data.length = 0;
+  private _packPoints(commands: DrawCommand[], start: number, end: number, out: number[]): number {
+    out.length = 0;
     let count = 0;
-
     for (let i = start; i < end; i++) {
       const item = (commands[i] as { kind: 'point'; item: PointRenderItem }).item;
       if (item.opacity <= 0) {
         continue;
       }
-      data.push(
+      out.push(
         item.x,
         item.y,
         item.radius,
@@ -858,27 +1068,11 @@ export class WebGL2Backend implements IRenderBackend {
       );
       count++;
     }
-
-    if (count === 0) {
-      return;
-    }
-
-    const gl = this._gl;
-    gl.useProgram(this._pointProg.program);
-    gl.uniform2f(this._pointProg.uniforms.u_resolution, width, height);
-    gl.uniform1f(this._pointProg.uniforms.u_dpr, dpr);
-
-    gl.bindVertexArray(this._pointVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._pointInstVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
-    gl.bindVertexArray(null);
+    return count;
   }
 
-  private _flushPolygonFills(commands: DrawCommand[], start: number, end: number, width: number, height: number) {
-    const data = this._triScratch;
-    data.length = 0;
-
+  private _packPolygonFills(commands: DrawCommand[], start: number, end: number, out: number[]): number {
+    out.length = 0;
     for (let i = start; i < end; i++) {
       const item = (commands[i] as { kind: 'polygonFill'; item: PolygonFillRenderItem }).item;
       if (item.opacity <= 0 || item.fill[3] <= 0.0001 || item.points.length < 3) {
@@ -893,42 +1087,22 @@ export class WebGL2Backend implements IRenderBackend {
 
       for (let t = 0; t < indices.length; t++) {
         const pt = item.points[indices[t]];
-        data.push(pt.x, pt.y, r, g, b, a);
+        out.push(pt.x, pt.y, 0, 0, r, g, b, a);
       }
     }
-
-    if (data.length === 0) {
-      return;
-    }
-
-    this._drawTriangles(data, width, height);
+    return out.length / 8;
   }
 
-  private _drawTriangles(vertexData: number[], width: number, height: number) {
-    const gl = this._gl;
-    gl.useProgram(this._triProg.program);
-    gl.uniform2f(this._triProg.uniforms.u_resolution, width, height);
-
-    gl.bindVertexArray(this._triVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._triVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertexData), gl.STREAM_DRAW);
-    gl.drawArrays(gl.TRIANGLES, 0, vertexData.length / 6);
-    gl.bindVertexArray(null);
-  }
-
-  private _flushPolylines(
+  private _packPolylines(
     commands: DrawCommand[],
     start: number,
     end: number,
-    width: number,
-    height: number,
-    dpr: number,
-  ) {
-    const data = this._polylineScratch;
-    data.length = 0;
-    const arrowTris = this._triScratch;
-    arrowTris.length = 0;
-    const aaPad = Math.max(1.25 / dpr, 0.85);
+    segOut: number[],
+    arrowOut: number[],
+  ): { segCount: number; arrowVertexCount: number } {
+    segOut.length = 0;
+    arrowOut.length = 0;
+    let segCount = 0;
 
     for (let i = start; i < end; i++) {
       const item = (commands[i] as { kind: 'polyline'; item: PolylineRenderItem }).item;
@@ -941,7 +1115,6 @@ export class WebGL2Backend implements IRenderBackend {
       const b = item.stroke[2];
       const a = item.stroke[3] * item.opacity;
       const halfW = item.strokeWidth * 0.5;
-      const extW = halfW + aaPad;
 
       let dashOn = 0;
       let dashPeriod = 0;
@@ -955,10 +1128,10 @@ export class WebGL2Backend implements IRenderBackend {
       }
 
       const pts = item.points;
-      const segCount = item.closed ? pts.length : pts.length - 1;
-      let arcLen = 0;
+      const count = item.closed ? pts.length : pts.length - 1;
+      let origArcLen = 0;
 
-      for (let s = 0; s < segCount; s++) {
+      for (let s = 0; s < count; s++) {
         const p0 = pts[s];
         const p1 = pts[(s + 1) % pts.length];
         const dx = p1.x - p0.x;
@@ -968,54 +1141,23 @@ export class WebGL2Backend implements IRenderBackend {
           continue;
         }
 
-        const nx = (-dy / len) * extW;
-        const ny = (dx / len) * extW;
-
-        // 稍微向两端延伸半线宽模拟 round/square 连接，消除折线拐角裂缝
-        const capX = (dx / len) * halfW * 0.5;
-        const capY = (dy / len) * halfW * 0.5;
-
-        const x0 = p0.x - capX;
-        const y0 = p0.y - capY;
-        const x1 = p1.x + capX;
-        const y1 = p1.y + capY;
-
-        const a0x = x0 + nx;
-        const a0y = y0 + ny;
-        const b0x = x0 - nx;
-        const b0y = y0 - ny;
-        const a1x = x1 + nx;
-        const a1y = y1 + ny;
-        const b1x = x1 - nx;
-        const b1y = y1 - ny;
-
-        const nextArcLen = arcLen + len;
-
-        // Triangle 1: a0, b0, a1
-        data.push(a0x, a0y, extW, halfW, arcLen, dashOn, dashPeriod, r, g, b, a);
-        data.push(b0x, b0y, -extW, halfW, arcLen, dashOn, dashPeriod, r, g, b, a);
-        data.push(a1x, a1y, extW, halfW, nextArcLen, dashOn, dashPeriod, r, g, b, a);
-
-        // Triangle 2: b0, b1, a1
-        data.push(b0x, b0y, -extW, halfW, arcLen, dashOn, dashPeriod, r, g, b, a);
-        data.push(b1x, b1y, -extW, halfW, nextArcLen, dashOn, dashPeriod, r, g, b, a);
-        data.push(a1x, a1y, extW, halfW, nextArcLen, dashOn, dashPeriod, r, g, b, a);
-
-        arcLen = nextArcLen;
+        segOut.push(p0.x, p0.y, p1.x, p1.y, halfW, origArcLen, dashOn, dashPeriod, r, g, b, a);
+        segCount++;
+        origArcLen += len;
       }
 
-      // 箭头三角形合批
+      // 箭头三角形：使用屏幕固定像素偏移 a_offsetPx，缩放时箭翼尺寸保持恒定且无需重建 VBO
       if ((item.arrowType === 'single' || item.arrowType === 'double') && pts.length >= 2) {
         const headLen = item.headLength ?? 15;
         const headAngle = item.headAngle ?? Math.PI / 6;
         const pushArrow = (pStart: { x: number; y: number }, pEnd: { x: number; y: number }) => {
-          const tri = computeArrowTriangle(pStart, pEnd, headLen, headAngle);
-          if (!tri) {
+          const wings = computeArrowWingOffsets(pStart, pEnd, headLen, headAngle);
+          if (!wings) {
             return;
           }
-          arrowTris.push(tri[0].x, tri[0].y, r, g, b, a);
-          arrowTris.push(tri[1].x, tri[1].y, r, g, b, a);
-          arrowTris.push(tri[2].x, tri[2].y, r, g, b, a);
+          arrowOut.push(pEnd.x, pEnd.y, 0, 0, r, g, b, a);
+          arrowOut.push(pEnd.x, pEnd.y, wings[0].x, wings[0].y, r, g, b, a);
+          arrowOut.push(pEnd.x, pEnd.y, wings[1].x, wings[1].y, r, g, b, a);
         };
 
         pushArrow(pts[0], pts[pts.length - 1]);
@@ -1025,21 +1167,180 @@ export class WebGL2Backend implements IRenderBackend {
       }
     }
 
-    if (data.length > 0) {
+    return { segCount, arrowVertexCount: arrowOut.length / 8 };
+  }
+
+  private _renderCommandList(
+    commands: DrawCommand[],
+    width: number,
+    height: number,
+    dpr: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    if (commands.length === 0) {
+      return;
+    }
+
+    let i = 0;
+    while (i < commands.length) {
+      const kind = commands[i].kind;
+      let end = i + 1;
+      while (end < commands.length && commands[end].kind === kind) {
+        end++;
+      }
+
+      if (kind === 'rect') {
+        this._flushRects(commands, i, end, width, height, dpr, offsetX, offsetY, scale);
+      } else if (kind === 'point') {
+        this._flushPoints(commands, i, end, width, height, dpr, offsetX, offsetY, scale);
+      } else if (kind === 'polygonFill') {
+        this._flushPolygonFills(commands, i, end, width, height, offsetX, offsetY, scale);
+      } else if (kind === 'polyline') {
+        this._flushPolylines(commands, i, end, width, height, dpr, offsetX, offsetY, scale);
+      }
+
+      i = end;
+    }
+  }
+
+  private _flushRects(
+    commands: DrawCommand[],
+    start: number,
+    end: number,
+    width: number,
+    height: number,
+    dpr: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    const count = this._packRects(commands, start, end, this._rectScratch);
+    if (count === 0) {
+      return;
+    }
+
+    const gl = this._gl;
+    gl.useProgram(this._rectProg.program);
+    gl.uniform2f(this._rectProg.uniforms.u_resolution, width, height);
+    gl.uniform2f(this._rectProg.uniforms.u_viewOffset, offsetX, offsetY);
+    gl.uniform1f(this._rectProg.uniforms.u_viewScale, scale);
+    gl.uniform1f(this._rectProg.uniforms.u_dpr, dpr);
+
+    gl.bindVertexArray(this._rectVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._rectInstVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._rectScratch), gl.STREAM_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    gl.bindVertexArray(null);
+  }
+
+  private _flushPoints(
+    commands: DrawCommand[],
+    start: number,
+    end: number,
+    width: number,
+    height: number,
+    dpr: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    const count = this._packPoints(commands, start, end, this._pointScratch);
+    if (count === 0) {
+      return;
+    }
+
+    const gl = this._gl;
+    gl.useProgram(this._pointProg.program);
+    gl.uniform2f(this._pointProg.uniforms.u_resolution, width, height);
+    gl.uniform2f(this._pointProg.uniforms.u_viewOffset, offsetX, offsetY);
+    gl.uniform1f(this._pointProg.uniforms.u_viewScale, scale);
+    gl.uniform1f(this._pointProg.uniforms.u_dpr, dpr);
+
+    gl.bindVertexArray(this._pointVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._pointInstVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._pointScratch), gl.STREAM_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    gl.bindVertexArray(null);
+  }
+
+  private _flushPolygonFills(
+    commands: DrawCommand[],
+    start: number,
+    end: number,
+    width: number,
+    height: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    const vertexCount = this._packPolygonFills(commands, start, end, this._triScratch);
+    if (vertexCount === 0) {
+      return;
+    }
+
+    this._drawTriangles(new Float32Array(this._triScratch), vertexCount, width, height, offsetX, offsetY, scale);
+  }
+
+  private _drawTriangles(
+    vertexData: Float32Array,
+    vertexCount: number,
+    width: number,
+    height: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    const gl = this._gl;
+    gl.useProgram(this._triProg.program);
+    gl.uniform2f(this._triProg.uniforms.u_resolution, width, height);
+    gl.uniform2f(this._triProg.uniforms.u_viewOffset, offsetX, offsetY);
+    gl.uniform1f(this._triProg.uniforms.u_viewScale, scale);
+
+    gl.bindVertexArray(this._triVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._triVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, vertexData, gl.STREAM_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+    gl.bindVertexArray(null);
+  }
+
+  private _flushPolylines(
+    commands: DrawCommand[],
+    start: number,
+    end: number,
+    width: number,
+    height: number,
+    dpr: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    const { segCount, arrowVertexCount } = this._packPolylines(
+      commands,
+      start,
+      end,
+      this._polylineScratch,
+      this._triScratch,
+    );
+
+    if (segCount > 0) {
       const gl = this._gl;
       gl.useProgram(this._polylineProg.program);
       gl.uniform2f(this._polylineProg.uniforms.u_resolution, width, height);
+      gl.uniform2f(this._polylineProg.uniforms.u_viewOffset, offsetX, offsetY);
+      gl.uniform1f(this._polylineProg.uniforms.u_viewScale, scale);
       gl.uniform1f(this._polylineProg.uniforms.u_dpr, dpr);
 
       gl.bindVertexArray(this._polylineVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this._polylineVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
-      gl.drawArrays(gl.TRIANGLES, 0, data.length / 11);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._polylineInstVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._polylineScratch), gl.STREAM_DRAW);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, segCount);
       gl.bindVertexArray(null);
     }
 
-    if (arrowTris.length > 0) {
-      this._drawTriangles(arrowTris, width, height);
+    if (arrowVertexCount > 0) {
+      this._drawTriangles(new Float32Array(this._triScratch), arrowVertexCount, width, height, offsetX, offsetY, scale);
     }
   }
 
@@ -1097,18 +1398,60 @@ export class WebGL2Backend implements IRenderBackend {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  private _renderTextLabels(labels: TextLabelSpec[], viewWidth: number, viewHeight: number) {
+  private _renderTextLabels(
+    labels: TextLabelSpec[],
+    viewWidth: number,
+    viewHeight: number,
+    dpr: number,
+    viewOffset: { x: number; y: number },
+    viewScale: number,
+    maxVisibleLabels: number,
+  ) {
     // 收集实例，按 pageIndex 保序合批（单页时 1 次 Instanced Draw Call）
     const batches: { pageIndex: number; data: number[]; count: number }[] = [];
+    const denseMode = labels.length > LABEL_LOD_DENSE_THRESHOLD;
+    let renderedNormal = 0;
 
     for (let i = 0; i < labels.length; i++) {
       const spec = labels[i];
-      if (!spec.visible || spec.opacity <= 0 || !spec.text) {
+      if (!spec.visible || spec.opacity <= 0 || (!spec.text && !spec.orderPrefix)) {
         continue;
       }
 
-      const entry = this._textAtlas.getOrCreate({
+      // 1. 密度上限裁剪（始终保留 onTop 悬浮高亮标签）
+      if (!spec.onTop && maxVisibleLabels > 0 && renderedNormal >= maxVisibleLabels) {
+        continue;
+      }
+
+      // 2. 高密度场景下的极小框 LOD 裁剪（在触发 TextAtlas 之前跳过）
+      if (denseMode && !spec.onTop && spec.hostOriginSize) {
+        const sw = spec.hostOriginSize.width * viewScale;
+        const sh = spec.hostOriginSize.height * viewScale;
+        if (Math.max(sw, sh) < LABEL_LOD_MIN_SCREEN_PX) {
+          continue;
+        }
+      }
+
+      // 3. 粗略视口裁剪（纯原始包围盒 O(1) 运算，避免屏外标签触发 TextAtlas 查询）
+      const ob = spec.bindShape?.originBBox;
+      if (ob) {
+        const sx0 = viewOffset.x + ob.minX * viewScale;
+        const sy0 = viewOffset.y + ob.minY * viewScale;
+        const sx1 = viewOffset.x + ob.maxX * viewScale;
+        const sy1 = viewOffset.y + ob.maxY * viewScale;
+        if (
+          sx1 + LABEL_COARSE_CULL_MARGIN < 0 ||
+          sy1 + LABEL_COARSE_CULL_MARGIN < 0 ||
+          sx0 - LABEL_COARSE_CULL_MARGIN > viewWidth ||
+          sy0 - LABEL_COARSE_CULL_MARGIN > viewHeight
+        ) {
+          continue;
+        }
+      }
+
+      const resolved = this._textAtlas.resolveLabelEntries({
         text: spec.text,
+        orderPrefix: spec.orderPrefix,
         backgroundColor: spec.backgroundColor,
         textColor: spec.textColor,
         fontSize: spec.fontSize,
@@ -1118,43 +1461,82 @@ export class WebGL2Backend implements IRenderBackend {
         paddingY: spec.paddingY,
       });
 
-      if (!entry) {
+      if (!resolved) {
         continue;
       }
 
-      const pos = spec.getPosition(spec.bindShape, {
-        width: entry.logicalWidth,
-        height: entry.logicalHeight,
-      });
+      const { entries, totalWidth, height } = resolved;
+      const pos = spec.getScreenPosition
+        ? spec.getScreenPosition(spec.bindShape, { width: totalWidth, height }, viewOffset, viewScale)
+        : spec.getPosition(spec.bindShape, { width: totalWidth, height });
 
-      const diag = Math.hypot(entry.logicalWidth, entry.logicalHeight);
+      const diag = Math.hypot(totalWidth, height);
       if (pos.x + diag < 0 || pos.y + diag < 0 || pos.x - diag > viewWidth || pos.y - diag > viewHeight) {
         continue;
       }
 
-      const rotRad = pos.rotate ? (pos.rotate * Math.PI) / 180 : 0;
-      const cx = rotRad === 0 ? Math.round(pos.x) + entry.logicalWidth * 0.5 : pos.x + entry.logicalWidth * 0.5;
-      const cy = rotRad === 0 ? Math.round(pos.y) + entry.logicalHeight * 0.5 : pos.y + entry.logicalHeight * 0.5;
-
-      let batch = batches[batches.length - 1];
-      if (!batch || batch.pageIndex !== entry.pageIndex) {
-        batch = { pageIndex: entry.pageIndex, data: [], count: 0 };
-        batches.push(batch);
+      if (!spec.onTop) {
+        renderedNormal += 1;
       }
 
-      batch.data.push(
-        cx,
-        cy,
-        entry.logicalWidth,
-        entry.logicalHeight,
-        entry.u0,
-        entry.v0,
-        entry.u1,
-        entry.v1,
-        rotRad,
-        spec.opacity,
-      );
-      batch.count++;
+      const rotRad = pos.rotate ? (pos.rotate * Math.PI) / 180 : 0;
+
+      if (rotRad === 0) {
+        let cursorX = Math.round(pos.x * dpr) / dpr;
+        const baseY = Math.round(pos.y * dpr) / dpr;
+        for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+          const entry = entries[eIdx];
+          let batch = batches[batches.length - 1];
+          if (!batch || batch.pageIndex !== entry.pageIndex) {
+            batch = { pageIndex: entry.pageIndex, data: [], count: 0 };
+            batches.push(batch);
+          }
+          batch.data.push(
+            cursorX + entry.logicalWidth * 0.5,
+            baseY + entry.logicalHeight * 0.5,
+            entry.logicalWidth,
+            entry.logicalHeight,
+            entry.u0,
+            entry.v0,
+            entry.u1,
+            entry.v1,
+            0,
+            spec.opacity,
+          );
+          batch.count++;
+          cursorX += entry.logicalWidth;
+        }
+      } else {
+        const totalCx = pos.x + totalWidth * 0.5;
+        const totalCy = pos.y + height * 0.5;
+        const cosR = Math.cos(rotRad);
+        const sinR = Math.sin(rotRad);
+        let localX = -totalWidth * 0.5;
+
+        for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+          const entry = entries[eIdx];
+          const lx = localX + entry.logicalWidth * 0.5;
+          let batch = batches[batches.length - 1];
+          if (!batch || batch.pageIndex !== entry.pageIndex) {
+            batch = { pageIndex: entry.pageIndex, data: [], count: 0 };
+            batches.push(batch);
+          }
+          batch.data.push(
+            totalCx + lx * cosR,
+            totalCy + lx * sinR,
+            entry.logicalWidth,
+            entry.logicalHeight,
+            entry.u0,
+            entry.v0,
+            entry.u1,
+            entry.v1,
+            rotRad,
+            spec.opacity,
+          );
+          batch.count++;
+          localX += entry.logicalWidth;
+        }
+      }
     }
 
     if (batches.length === 0) {
@@ -1208,101 +1590,63 @@ export class WebGL2Backend implements IRenderBackend {
     const b = cursor.stroke[2];
     const a = cursor.stroke[3] * cursor.opacity;
 
-    // 轴对齐矩形直接按物理像素边界绘制，避免斜线抗锯齿羽化导致 1px 十字线发粗发虚
-    const barTris = [
-      // 竖线
-      vx0,
-      0,
-      r,
-      g,
-      b,
-      a,
-      vx1,
-      0,
-      r,
-      g,
-      b,
-      a,
-      vx0,
-      height,
-      r,
-      g,
-      b,
-      a,
-      vx1,
-      0,
-      r,
-      g,
-      b,
-      a,
-      vx1,
-      height,
-      r,
-      g,
-      b,
-      a,
-      vx0,
-      height,
-      r,
-      g,
-      b,
-      a,
-      // 横线
-      0,
-      hy0,
-      r,
-      g,
-      b,
-      a,
-      width,
-      hy0,
-      r,
-      g,
-      b,
-      a,
-      0,
-      hy1,
-      r,
-      g,
-      b,
-      a,
-      width,
-      hy0,
-      r,
-      g,
-      b,
-      a,
-      width,
-      hy1,
-      r,
-      g,
-      b,
-      a,
-      0,
-      hy1,
-      r,
-      g,
-      b,
-      a,
-    ];
-    this._drawTriangles(barTris, width, height);
+    const v = this._cursorBarVerts;
+    let o = 0;
+    const writeVert = (x: number, y: number) => {
+      v[o++] = x;
+      v[o++] = y;
+      v[o++] = 0;
+      v[o++] = 0;
+      v[o++] = r;
+      v[o++] = g;
+      v[o++] = b;
+      v[o++] = a;
+    };
 
-    const dotCommand: DrawCommand[] = [
-      {
-        kind: 'point',
-        item: {
-          x: (vx0 + vx1) * 0.5,
-          y: (hy0 + hy1) * 0.5,
-          radius: cursor.dotRadius,
-          fill: cursor.fill,
-          stroke: [0, 0, 0, 0],
-          strokeWidth: 0,
-          opacity: cursor.opacity,
-        },
-      },
-    ];
+    // 竖线
+    writeVert(vx0, 0);
+    writeVert(vx1, 0);
+    writeVert(vx0, height);
+    writeVert(vx1, 0);
+    writeVert(vx1, height);
+    writeVert(vx0, height);
+    // 横线
+    writeVert(0, hy0);
+    writeVert(width, hy0);
+    writeVert(0, hy1);
+    writeVert(width, hy0);
+    writeVert(width, hy1);
+    writeVert(0, hy1);
 
-    this._renderCommandList(dotCommand, width, height, dpr);
+    this._drawTriangles(v, 12, width, height, 0, 0, 1);
+
+    const dot = this._cursorDotVerts;
+    dot[0] = (vx0 + vx1) * 0.5;
+    dot[1] = (hy0 + hy1) * 0.5;
+    dot[2] = cursor.dotRadius;
+    dot[3] = cursor.fill[0];
+    dot[4] = cursor.fill[1];
+    dot[5] = cursor.fill[2];
+    dot[6] = cursor.fill[3];
+    dot[7] = 0;
+    dot[8] = 0;
+    dot[9] = 0;
+    dot[10] = 0;
+    dot[11] = 0;
+    dot[12] = cursor.opacity;
+
+    const gl = this._gl;
+    gl.useProgram(this._pointProg.program);
+    gl.uniform2f(this._pointProg.uniforms.u_resolution, width, height);
+    gl.uniform2f(this._pointProg.uniforms.u_viewOffset, 0, 0);
+    gl.uniform1f(this._pointProg.uniforms.u_viewScale, 1);
+    gl.uniform1f(this._pointProg.uniforms.u_dpr, dpr);
+
+    gl.bindVertexArray(this._pointVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._pointInstVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, dot, gl.STREAM_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+    gl.bindVertexArray(null);
   }
 
   private _renderCustomCursorOverlay(renderFn: (ctx: CanvasRenderingContext2D) => void) {

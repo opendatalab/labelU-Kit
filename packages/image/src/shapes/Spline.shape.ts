@@ -22,40 +22,36 @@ export class Spline extends Shape<LineStyle> {
     headAngle: 30,
   };
 
+  private _rawControlPoints: [AxisPoint, AxisPoint];
+
   private _controlPoints: [AxisPoint, AxisPoint];
 
   private _dynamicControlPoints: [AxisPoint, AxisPoint];
 
+  private _cachedCtrlAxisVersion = -1;
+
+  private _cachedCtrlGeomVersion = -1;
+
   public style: Required<LineStyle> = Spline.DEFAULT_STYLE;
 
-  constructor({ id, controlPoints, coordinate, style }: CurveParams) {
-    super(id, coordinate);
+  constructor({ id, controlPoints, coordinate, style, mutable, indexInRBush }: CurveParams) {
+    super(id, coordinate, { mutable, indexInRBush, deferInit: true });
 
-    this._controlPoints = new Proxy(controlPoints, this._coordinateHandler) as [AxisPoint, AxisPoint];
+    this._rawControlPoints = controlPoints;
+    this._controlPoints = this._mutable
+      ? (new Proxy(controlPoints, this._coordinateHandler) as [AxisPoint, AxisPoint])
+      : controlPoints;
     this._dynamicControlPoints = controlPoints;
 
     if (style) {
       this.style = { ...this.style, ...style };
     }
 
-    // 更新坐标时也更新控制点坐标
-    this.onCoordinateChange(() => {
-      const { _controlPoints } = this;
+    this.update();
+  }
 
-      this._dynamicControlPoints = _controlPoints.map((point) => {
-        return axis!.getScaledCoord(point);
-      }) as [AxisPoint, AxisPoint];
-
-      const [start, end] = this.dynamicCoordinate;
-
-      // TODO: 更新曲线bbox，目前是使用切点组成的bbox
-      this.bbox = {
-        minX: Math.min(start.x, end.x),
-        minY: Math.min(start.y, end.y),
-        maxX: Math.max(start.x, end.x),
-        maxY: Math.max(start.y, end.y),
-      };
-    });
+  protected _computeScreenPadding(): number {
+    return (this.style.strokeWidth ?? 0) + 4;
   }
 
   public serialize() {
@@ -73,7 +69,10 @@ export class Spline extends Shape<LineStyle> {
 
   public set controlPoints(coordinate: [AxisPoint, AxisPoint]) {
     if (Array.isArray(coordinate)) {
-      this._controlPoints = new Proxy(coordinate, this._coordinateHandler) as [AxisPoint, AxisPoint];
+      this._rawControlPoints = coordinate;
+      this._controlPoints = this._mutable
+        ? (new Proxy(coordinate, this._coordinateHandler) as [AxisPoint, AxisPoint])
+        : coordinate;
 
       this.update();
     } else {
@@ -85,8 +84,12 @@ export class Spline extends Shape<LineStyle> {
     return this._controlPoints;
   }
 
+  public get rawControlPoints(): [AxisPoint, AxisPoint] {
+    return this._rawControlPoints;
+  }
+
   public get plainControlPoints() {
-    return this._controlPoints.map((point) => {
+    return this._rawControlPoints.map((point) => {
       return {
         x: point.x,
         y: point.y,
@@ -95,6 +98,29 @@ export class Spline extends Shape<LineStyle> {
   }
 
   public get dynamicControlPoints() {
+    const currentAxis = this._context?.axis ?? axis;
+    const axisVer = currentAxis ? currentAxis.transformVersion : 0;
+
+    if (this._cachedCtrlAxisVersion !== axisVer || this._cachedCtrlGeomVersion !== this._geomVersion) {
+      const raw = this._rawControlPoints;
+      if (currentAxis) {
+        const ox = currentAxis.offsetX;
+        const oy = currentAxis.offsetY;
+        const scale = currentAxis.scale;
+        this._dynamicControlPoints = [
+          { x: ox + raw[0].x * scale, y: oy + raw[0].y * scale },
+          { x: ox + raw[1].x * scale, y: oy + raw[1].y * scale },
+        ];
+      } else {
+        this._dynamicControlPoints = [
+          { x: raw[0].x, y: raw[0].y },
+          { x: raw[1].x, y: raw[1].y },
+        ];
+      }
+      this._cachedCtrlAxisVersion = axisVer;
+      this._cachedCtrlGeomVersion = this._geomVersion;
+    }
+
     return this._dynamicControlPoints;
   }
 

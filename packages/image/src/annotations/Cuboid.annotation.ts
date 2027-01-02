@@ -10,7 +10,6 @@ import { type RectStyle } from '../shapes/Rect.shape';
 import { ShapeText } from '../shapes/Text.shape';
 import { Polygon, type AxisPoint, type Group } from '../shapes';
 import { EInternalEvent } from '../enums';
-import { eventEmitter } from '../singletons';
 import { LabelBase } from './Label.base';
 import { getActiveEngineContext } from '../core/EngineContext';
 
@@ -61,7 +60,6 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
@@ -194,6 +192,8 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
         strokeWidth: 0,
         fill: Color(labelColor).alpha(Annotation.fillOpacity).string(),
       },
+      mutable: false,
+      indexInRBush: false,
     });
 
     this._realFront = realFront;
@@ -206,33 +206,45 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
         id: uid(),
         coordinate: [front.tl, front.tr, front.br, front.bl],
         style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth },
+        mutable: false,
+        indexInRBush: false,
       }),
       // 后面的矩形（非真实的前面）
       new Polygon({
         id: uid(),
         coordinate: [back.tl, back.tr, back.br, back.bl],
         style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth },
+        mutable: false,
+        indexInRBush: false,
       }),
       // 平行四边形
       new Polygon({
         id: uid(),
         coordinate: [front.tl, front.tr, back.tr, back.tl],
         style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth, fill: 'transparent' },
+        mutable: false,
+        indexInRBush: false,
       }),
       new Polygon({
         id: uid(),
         coordinate: [front.tr, front.br, back.br, back.tr],
         style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth, fill: 'transparent' },
+        mutable: false,
+        indexInRBush: false,
       }),
       new Polygon({
         id: uid(),
         coordinate: [front.br, front.bl, back.bl, back.br],
         style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth, fill: 'transparent' },
+        mutable: false,
+        indexInRBush: false,
       }),
       new Polygon({
         id: uid(),
         coordinate: [front.bl, front.tl, back.tl, back.bl],
         style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth, fill: 'transparent' },
+        mutable: false,
+        indexInRBush: false,
       }),
     );
 
@@ -241,9 +253,13 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
 
     const backShape = group.shapes[2];
     const frontShape = group.shapes[1];
+    const ob = group.originBBox;
+    const hostOriginSize = { width: ob.maxX - ob.minX, height: ob.maxY - ob.minY };
+
     this.textLabels.push({
       id: `${data.id}-label`,
-      text: this.formatLabelText(labelText),
+      orderPrefix: this.getOrderPrefix(),
+      text: labelText,
       backgroundColor: this.labelColor,
       textColor: '#fff',
       fontSize: 12,
@@ -254,6 +270,14 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
       order: data.order,
       onTop: false,
       bindShape: backShape,
+      hostOriginSize,
+      getScreenPosition: (shape, size, viewOffset, viewScale) => {
+        const p = shape.rawCoordinate[0];
+        return {
+          x: viewOffset.x + p.x * viewScale,
+          y: viewOffset.y + p.y * viewScale - size.height,
+        };
+      },
       getPosition: (shape, size) => ({
         x: shape.dynamicCoordinate[0].x,
         y: shape.dynamicCoordinate[0].y - size.height,
@@ -275,6 +299,14 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
         order: data.order,
         onTop: false,
         bindShape: frontShape,
+        hostOriginSize,
+        getScreenPosition: (shape, _size, viewOffset, viewScale) => {
+          const p = shape.rawCoordinate[3];
+          return {
+            x: viewOffset.x + p.x * viewScale,
+            y: viewOffset.y + p.y * viewScale + 5,
+          };
+        },
         getPosition: (shape) => ({
           x: shape.dynamicCoordinate[3].x,
           y: shape.dynamicCoordinate[3].y + 5,
@@ -285,6 +317,5 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
 
   public destroy(): void {
     super.destroy();
-    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

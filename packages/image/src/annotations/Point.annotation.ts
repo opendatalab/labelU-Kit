@@ -8,7 +8,6 @@ import type { AnnotationParams } from './Annotation';
 import { Annotation } from './Annotation';
 import { Point } from '../shapes/Point.shape';
 import type { AxisPoint, PointStyle } from '../shapes/Point.shape';
-import { eventEmitter } from '../singletons';
 import { ShapeText } from '../shapes/Text.shape';
 import type { Group } from '../shapes';
 import { LabelBase } from './Label.base';
@@ -33,7 +32,6 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
@@ -62,23 +60,25 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
       opacity: visible ? 1 : 0,
     };
 
-    group.add(
-      new Point({
-        id: uid(),
-        coordinate: {
-          x: data.x,
-          y: data.y,
-        },
-        style: { ...commonStyle, fill: labelColor, strokeWidth: Annotation.strokeWidth, stroke: strokeColor },
-      }),
-    );
+    const point = new Point({
+      id: uid(),
+      coordinate: {
+        x: data.x,
+        y: data.y,
+      },
+      style: { ...commonStyle, fill: labelColor, strokeWidth: Annotation.strokeWidth, stroke: strokeColor },
+      mutable: false,
+      indexInRBush: false,
+    });
+    group.add(point);
 
     const labelText = AnnotationPoint.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationPoint.labelStatic.getAttributeTexts(data.label, data.attributes);
 
     this.textLabels.push({
       id: `${data.id}-label`,
-      text: this.formatLabelText(labelText),
+      orderPrefix: this.getOrderPrefix(),
+      text: labelText,
       backgroundColor: this.labelColor,
       textColor: '#fff',
       fontSize: 12,
@@ -88,7 +88,14 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
       visible,
       order: data.order,
       onTop: false,
-      bindShape: group.shapes[0],
+      bindShape: point,
+      getScreenPosition: (shape, size, viewOffset, viewScale) => {
+        const p = shape.rawCoordinate[0];
+        return {
+          x: viewOffset.x + p.x * viewScale,
+          y: viewOffset.y + p.y * viewScale - size.height - Annotation.strokeWidth - 4,
+        };
+      },
       getPosition: (shape, size) => ({
         x: shape.dynamicCoordinate[0].x,
         y: shape.dynamicCoordinate[0].y - size.height - Annotation.strokeWidth - 4,
@@ -109,7 +116,14 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
         visible,
         order: data.order,
         onTop: false,
-        bindShape: group.shapes[0],
+        bindShape: point,
+        getScreenPosition: (shape, size, viewOffset, viewScale) => {
+          const p = shape.rawCoordinate[0];
+          return {
+            x: viewOffset.x + p.x * viewScale - size.width / 2,
+            y: viewOffset.y + p.y * viewScale + 4,
+          };
+        },
         getPosition: (shape, size) => ({
           x: shape.dynamicCoordinate[0].x - size.width / 2,
           y: shape.dynamicCoordinate[0].y + 4,
@@ -168,6 +182,5 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
 
   public destroy(): void {
     super.destroy();
-    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

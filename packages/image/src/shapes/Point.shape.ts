@@ -64,6 +64,8 @@ export interface PointParams {
   name?: string;
   coordinate: AxisPoint;
   style?: PointStyle;
+  mutable?: boolean;
+  indexInRBush?: boolean;
 }
 
 /**
@@ -89,8 +91,8 @@ export class Point extends Shape<PointStyle> {
 
   name?: string;
 
-  constructor({ id, name, coordinate, style }: PointParams) {
-    super(id, coordinate);
+  constructor({ id, name, coordinate, style, mutable, indexInRBush }: PointParams) {
+    super(id, coordinate, { mutable, indexInRBush, deferInit: true });
 
     this.name = name;
 
@@ -98,17 +100,11 @@ export class Point extends Shape<PointStyle> {
       this.style = { ...this.style, ...style };
     }
 
-    this.onCoordinateChange(() => {
-      const [{ x, y }] = this.dynamicCoordinate;
-      const strokeWidth = this.style.strokeWidth ?? 0;
+    this.update();
+  }
 
-      this.bbox = {
-        minX: x - this.style.radius - strokeWidth / 2,
-        minY: y - this.style.radius - strokeWidth / 2,
-        maxX: x + this.style.radius + strokeWidth / 2,
-        maxY: y + this.style.radius + strokeWidth / 2,
-      };
-    });
+  protected _computeScreenPadding(): number {
+    return (this.style.radius ?? 3) + (this.style.strokeWidth ?? 0) / 2;
   }
 
   public serialize() {

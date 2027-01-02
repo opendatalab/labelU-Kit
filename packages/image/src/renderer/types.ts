@@ -81,6 +81,11 @@ export interface PolygonFillRenderItem {
 
 export interface TextLabelSpec {
   id: string;
+  /**
+   * 序号前缀（如 "123 "），与 text 拆开以复用 TextAtlas 中的标签主体与数字字形，
+   * 避免海量有序标注撑爆图集引发每帧 LRU 抖动。
+   */
+  orderPrefix?: string;
   text: string;
   backgroundColor: string;
   textColor?: string;
@@ -95,6 +100,23 @@ export interface TextLabelSpec {
   order: number;
   onTop?: boolean;
   bindShape: AllShape;
+  /**
+   * 宿主图形原始画布尺寸，用于高密度海量标注时的屏幕尺寸 LOD 裁剪
+   */
+  hostOriginSize?: { width: number; height: number };
+  /**
+   * 快速原始坐标锚点计算（优先于 getPosition，零 dynamicCoordinate 分配）
+   */
+  getScreenPosition?: (
+    shape: AllShape,
+    size: { width: number; height: number },
+    viewOffset: { x: number; y: number },
+    viewScale: number,
+  ) => {
+    x: number;
+    y: number;
+    rotate?: number;
+  };
   /**
    * 给定当前绑定图形和缓存的逻辑宽高 (width, height)，返回左上角 (x, y) 与旋转角度（度）
    */
@@ -155,10 +177,19 @@ export interface RenderFrameData {
   width: number;
   height: number;
   dpr: number;
+  /** 当前视图仿射变换：screen = origin * viewScale + viewOffset */
+  viewOffset?: { x: number; y: number };
+  viewScale?: number;
+  /** 静态标注几何/样式版本号；仅在静态标注增删改或样式变化时递增，平移/缩放/光标移动保持不变 */
+  staticVersion?: number;
+  /** 静态命令坐标系：默认 'origin'（平移/缩放零重构与零 VBO 重传），传 'screen' 兼容直接屏幕坐标输入 */
+  staticCoordinateSpace?: 'origin' | 'screen';
+  /** 单帧非置顶标签最大渲染数量（默认 500，0 表示不限） */
+  maxVisibleLabels?: number;
   background: BackgroundRenderState | null;
   /** 静态标注命令（按 order 排好序） */
   staticCommands: DrawCommand[];
-  /** 草稿/绘制中草图/吸附点命令（位于静态层上方） */
+  /** 草稿/绘制中草图/吸附点命令（位于静态层上方，屏幕坐标） */
   overlayCommands: DrawCommand[];
   /** 所有只读标签与属性文本（按 onTop、order 排序） */
   textLabels: TextLabelSpec[];

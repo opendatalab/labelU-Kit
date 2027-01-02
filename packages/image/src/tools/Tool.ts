@@ -281,6 +281,7 @@ export class Tool<Data extends BasicImageAnnotation, Style, Config extends Basic
       annotation.destroy();
     });
     this.drawing?.clear();
+    this._context?.markDirty({ static: true });
   }
 
   protected deleteDraft() {

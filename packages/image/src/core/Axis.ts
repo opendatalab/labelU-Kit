@@ -39,6 +39,12 @@ export class Axis {
   private _scale: number = 1;
 
   /**
+   * 视图变换版本号：每次平移、缩放或底图初始变换变化时递增，
+   * 供 Shape / Group 懒缓存 dynamicCoordinate / bbox 使用，彻底消除 AxisChange 全量广播。
+   */
+  private _transformVersion: number = 0;
+
+  /**
    * 移动画布时的起始点
    */
   private _startPanPoint: AxisPoint | null = null;
@@ -84,6 +90,7 @@ export class Axis {
 
   public set initialBackgroundScale(scale: number) {
     this._initialBackgroundScale = scale;
+    this._transformVersion += 1;
   }
 
   public get initialBackgroundScale() {
@@ -92,10 +99,23 @@ export class Axis {
 
   public set initialBackgroundOffset(offset: AxisPoint) {
     this._initialBackgroundOffset = offset;
+    this._transformVersion += 1;
   }
 
   public get initialBackgroundOffset() {
     return this._initialBackgroundOffset;
+  }
+
+  public get transformVersion() {
+    return this._transformVersion;
+  }
+
+  public get offsetX() {
+    return this._x;
+  }
+
+  public get offsetY() {
+    return this._y;
   }
 
   constructor({ renderer }: AxisParams) {
@@ -191,11 +211,12 @@ export class Axis {
 
     this._x = point.x - _startPanPoint!.x;
     this._y = point.y - _startPanPoint!.y;
+    this._transformVersion += 1;
 
     cursorManager?.invokeCursor('grabbing');
-    this._context?.markDirty({ view: true, static: true, draft: true });
+    this._context?.markDirty({ view: true, draft: true });
 
-    eventEmitter.emit(EInternalEvent.AxisChange, e);
+    this._emitter.emit(EInternalEvent.AxisChange, e);
   };
 
   private _handleMouseMove = (e: MouseEvent) => {
@@ -206,7 +227,7 @@ export class Axis {
       cursorManager?.moveCursor(Math.min(-this._x - 1, -1), Math.min(-this._y - 1, -1));
     } else {
       this._calcMouseMove(e);
-      eventEmitter.emit(EInternalEvent.MouseMoveWithoutAxisChange, e);
+      this._emitter.emit(EInternalEvent.MouseMoveWithoutAxisChange, e);
       cursorManager?.moveCursor(e.offsetX, e.offsetY);
       this._context?.markDirty({ cursor: true });
     }
@@ -288,12 +309,13 @@ export class Axis {
     this._x = newX;
     this._y = newY;
     this._scale *= scaleFactor;
+    this._transformVersion += 1;
 
-    this._context?.markDirty({ view: true, static: true, draft: true });
+    this._context?.markDirty({ view: true, draft: true });
     this._ticker?.requestUpdate();
 
-    eventEmitter.emit(EInternalEvent.Zoom, e);
-    eventEmitter.emit(EInternalEvent.AxisChange, e);
+    this._emitter.emit(EInternalEvent.Zoom, e);
+    this._emitter.emit(EInternalEvent.AxisChange, e);
   };
 
   public resetOffset() {
@@ -527,8 +549,9 @@ export class Axis {
     const newY = this._scaleCenter.y - (this._scaleCenter.y - this._y) * (clampedValue / _scale);
     this._x = newX;
     this._y = newY;
+    this._transformVersion += 1;
 
-    this._context?.markDirty({ view: true, static: true, draft: true });
+    this._context?.markDirty({ view: true, draft: true });
     this._emitter.emit(EInternalEvent.Zoom);
     this._emitter.emit(EInternalEvent.AxisChange);
     this.rerender();
@@ -576,10 +599,12 @@ export class Axis {
 
     this._x = this._x - offsetX;
     this._y = this._y - offsetY;
+    this._transformVersion += 1;
 
-    eventEmitter.emit(EInternalEvent.AxisChange);
+    this._context?.markDirty({ view: true, draft: true });
+    this._emitter.emit(EInternalEvent.AxisChange);
     // bbox需要zoom来触发更新
-    eventEmitter.emit(EInternalEvent.Zoom);
+    this._emitter.emit(EInternalEvent.Zoom);
     this.rerender();
   }
 
@@ -662,15 +687,11 @@ export class Axis {
   }
 
   public getScaledX(x: number) {
-    const { _x, _scaleCenter, _scale } = this;
-
-    return _x + (_scaleCenter.x + (x - _scaleCenter.x)) * _scale;
+    return this._x + x * this._scale;
   }
 
   public getScaledY(y: number) {
-    const { _y, _scaleCenter, _scale } = this;
-
-    return _y + (_scaleCenter.y + (y - _scaleCenter.y)) * _scale;
+    return this._y + y * this._scale;
   }
 
   /** 判断坐标集合内坐标是否在安全区内 */

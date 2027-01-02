@@ -1,4 +1,5 @@
 import cloneDeep from 'lodash.clonedeep';
+import type { BBox } from 'rbush';
 
 import { DEFAULT_LABEL_COLOR } from '../constant';
 import { axis } from '../singletons';
@@ -41,10 +42,12 @@ export interface RectParams {
   width: number;
   height: number;
   style: RectStyle;
+  mutable?: boolean;
+  indexInRBush?: boolean;
 }
 
 /**
- * 基础图形点
+ * 基础图形矩形
  */
 export class Rect extends Shape<RectStyle> {
   static DEFAULT_STYLE: Required<RectStyle> = {
@@ -60,12 +63,8 @@ export class Rect extends Shape<RectStyle> {
 
   private _height: number = 0;
 
-  private _scaledWidth: number = 0;
-
-  private _scaledHeight: number = 0;
-
-  constructor({ id, coordinate, width, height, style }: RectParams) {
-    super(id, coordinate);
+  constructor({ id, coordinate, width, height, style, mutable, indexInRBush }: RectParams) {
+    super(id, coordinate, { mutable, indexInRBush, deferInit: true });
 
     this._width = width;
     this._height = height;
@@ -74,23 +73,24 @@ export class Rect extends Shape<RectStyle> {
       this.style = { ...this.style, ...style };
     }
 
-    this.onCoordinateChange(() => {
-      const { _width: settledWidth, _height: settledHeight, dynamicCoordinate } = this;
-      const [{ x, y }] = dynamicCoordinate;
+    this.update();
+  }
 
-      const maxX = x + settledWidth * axis!.scale;
-      const maxY = y + settledHeight * axis!.scale;
+  protected _computeOriginBBox(): BBox {
+    const p = this._rawCoordinate[0];
+    if (!p) {
+      return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    }
 
-      this._scaledWidth = settledWidth * axis!.scale;
-      this._scaledHeight = settledHeight * axis!.scale;
+    const x2 = p.x + this._width;
+    const y2 = p.y + this._height;
 
-      this.bbox = {
-        minX: x,
-        minY: y,
-        maxX,
-        maxY,
-      };
-    });
+    return {
+      minX: Math.min(p.x, x2),
+      minY: Math.min(p.y, y2),
+      maxX: Math.max(p.x, x2),
+      maxY: Math.max(p.y, y2),
+    };
   }
 
   public serialize() {
@@ -102,18 +102,20 @@ export class Rect extends Shape<RectStyle> {
       dynamicCoordinate: cloneDeep(dynamicCoordinate),
       width: _width,
       height: _height,
-      dynamicWidth: this._scaledWidth,
-      dynamicHeight: this._scaledHeight,
+      dynamicWidth: this.dynamicWidth,
+      dynamicHeight: this.dynamicHeight,
       style,
     };
   }
 
   public get dynamicHeight() {
-    return this._scaledHeight;
+    const currentAxis = this._context?.axis ?? axis;
+    return this._height * (currentAxis?.scale ?? 1);
   }
 
   public get dynamicWidth() {
-    return this._scaledWidth;
+    const currentAxis = this._context?.axis ?? axis;
+    return this._width * (currentAxis?.scale ?? 1);
   }
 
   public set width(width: number) {

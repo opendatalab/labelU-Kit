@@ -32,6 +32,8 @@ export interface LineParams {
   id: string;
   coordinate: LineCoordinate;
   style?: LineStyle;
+  mutable?: boolean;
+  indexInRBush?: boolean;
 }
 
 export class Line extends Shape<LineStyle> {
@@ -62,12 +64,18 @@ export class Line extends Shape<LineStyle> {
 
   public style: Required<LineStyle> = Line.DEFAULT_STYLE;
 
-  constructor({ id, coordinate, style }: LineParams) {
-    super(id, coordinate);
+  constructor({ id, coordinate, style, mutable, indexInRBush }: LineParams) {
+    super(id, coordinate, { mutable, indexInRBush, deferInit: true });
 
     if (style) {
       this.style = { ...this.style, ...style };
     }
+
+    this.update();
+  }
+
+  protected _computeScreenPadding(): number {
+    return Line.DISTANCE_THRESHOLD + (this.style.strokeWidth ?? 0) / 2;
   }
 
   public serialize() {

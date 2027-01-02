@@ -1,5 +1,6 @@
 export interface TextRenderStyle {
   text: string;
+  orderPrefix?: string;
   backgroundColor: string;
   textColor?: string;
   fontSize?: number;
@@ -7,6 +8,12 @@ export interface TextRenderStyle {
   maxWidth?: number;
   paddingX?: number;
   paddingY?: number;
+}
+
+interface InternalTextRenderStyle extends TextRenderStyle {
+  paddingLeft?: number;
+  paddingRight?: number;
+  compactWidth?: boolean;
 }
 
 export interface TextAtlasEntry {
@@ -113,17 +120,115 @@ export class TextAtlas {
   }
 
   public buildKey(style: TextRenderStyle): string {
+    const px = style.paddingX ?? DEFAULT_PADDING_X;
+    return this._buildInternalKey({ ...style, paddingLeft: px, paddingRight: px, compactWidth: false });
+  }
+
+  private _buildInternalKey(style: InternalTextRenderStyle): string {
     const fontSize = style.fontSize ?? DEFAULT_FONT_SIZE;
     const fontFamily = style.fontFamily ?? DEFAULT_FONT_FAMILY;
     const textColor = style.textColor ?? DEFAULT_TEXT_COLOR;
     const maxWidth = style.maxWidth ?? 0;
     const px = style.paddingX ?? DEFAULT_PADDING_X;
+    const pL = style.paddingLeft ?? px;
+    const pR = style.paddingRight ?? px;
     const py = style.paddingY ?? DEFAULT_PADDING_Y;
-    return `${this._dpr}|${fontSize}|${fontFamily}|${textColor}|${style.backgroundColor}|${maxWidth}|${px}|${py}|${style.text}`;
+    const compact = style.compactWidth ? 1 : 0;
+    if (pL === px && pR === px && !compact) {
+      return `${this._dpr}|${fontSize}|${fontFamily}|${textColor}|${style.backgroundColor}|${maxWidth}|${px}|${py}|${style.text}`;
+    }
+    return `${this._dpr}|${fontSize}|${fontFamily}|${textColor}|${style.backgroundColor}|${maxWidth}|${pL}:${pR}|${py}|${compact}|${style.text}`;
   }
 
   public getOrCreate(style: TextRenderStyle): TextAtlasEntry | null {
-    const key = this.buildKey(style);
+    const px = style.paddingX ?? DEFAULT_PADDING_X;
+    return this._getOrCreateInternal({ ...style, paddingLeft: px, paddingRight: px, compactWidth: false });
+  }
+
+  /**
+   * 解析标签对应的图集条目列表：
+   * - 无 orderPrefix 或存在折行/换行时退回整串单条目；
+   * - 存在 orderPrefix 且主体为单行时，拆分为「数字/空格独立字形 + 标签主体」，
+   *   使 10,000 个带序号标注在图集中仅占 ~100 余个小槽位，彻底消除多页 LRU 抖动。
+   */
+  public resolveLabelEntries(style: TextRenderStyle): {
+    entries: TextAtlasEntry[];
+    totalWidth: number;
+    height: number;
+  } | null {
+    const prefix = style.orderPrefix;
+    const maxWidth = style.maxWidth ?? 0;
+
+    if (!prefix || maxWidth > 0 || (style.text && style.text.includes('\n'))) {
+      const fullText = prefix ? `${prefix}${style.text}` : style.text;
+      if (!fullText) {
+        return null;
+      }
+      const entry = this.getOrCreate({ ...style, text: fullText });
+      if (!entry) {
+        return null;
+      }
+      return {
+        entries: [entry],
+        totalWidth: entry.logicalWidth,
+        height: entry.logicalHeight,
+      };
+    }
+
+    const px = style.paddingX ?? DEFAULT_PADDING_X;
+    const hasBody = Boolean(style.text && style.text.length > 0);
+    const entries: TextAtlasEntry[] = [];
+    let totalWidth = 0;
+    let height = 0;
+
+    for (let i = 0; i < prefix.length; i++) {
+      const ch = prefix[i];
+      const padL = i === 0 ? px : 0;
+      const padR = !hasBody && i === prefix.length - 1 ? px : 0;
+      const glyph = this._getOrCreateInternal({
+        ...style,
+        text: ch,
+        paddingLeft: padL,
+        paddingRight: padR,
+        compactWidth: true,
+      });
+      if (!glyph) {
+        return null;
+      }
+      entries.push(glyph);
+      totalWidth += glyph.logicalWidth;
+      if (glyph.logicalHeight > height) {
+        height = glyph.logicalHeight;
+      }
+    }
+
+    if (hasBody) {
+      const body = this._getOrCreateInternal({
+        ...style,
+        text: style.text,
+        paddingLeft: 0,
+        paddingRight: px,
+        compactWidth: true,
+      });
+      if (!body) {
+        return null;
+      }
+      entries.push(body);
+      totalWidth += body.logicalWidth;
+      if (body.logicalHeight > height) {
+        height = body.logicalHeight;
+      }
+    }
+
+    if (entries.length === 0) {
+      return null;
+    }
+
+    return { entries, totalWidth, height };
+  }
+
+  private _getOrCreateInternal(style: InternalTextRenderStyle): TextAtlasEntry | null {
+    const key = this._buildInternalKey(style);
     const existing = this._entries.get(key);
     if (existing) {
       existing.lastUsedFrame = this._frameCounter;
@@ -135,9 +240,21 @@ export class TextAtlas {
     const textColor = style.textColor ?? DEFAULT_TEXT_COLOR;
     const maxWidth = style.maxWidth ?? 0;
     const paddingX = style.paddingX ?? DEFAULT_PADDING_X;
+    const paddingLeft = style.paddingLeft ?? paddingX;
+    const paddingRight = style.paddingRight ?? paddingX;
     const paddingY = style.paddingY ?? DEFAULT_PADDING_Y;
+    const compactWidth = Boolean(style.compactWidth);
 
-    const layout = this._measureAndWrap(style.text, fontSize, fontFamily, maxWidth, paddingX, paddingY);
+    const layout = this._measureAndWrap(
+      style.text,
+      fontSize,
+      fontFamily,
+      maxWidth,
+      paddingLeft,
+      paddingRight,
+      paddingY,
+      compactWidth,
+    );
     if (!layout) {
       return null;
     }
@@ -172,7 +289,7 @@ export class TextAtlas {
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
 
-    const baseX = x / this._dpr + paddingX;
+    const baseX = x / this._dpr + paddingLeft;
     const startY = y / this._dpr + paddingY + layout.lineHeight * 0.5;
 
     for (let i = 0; i < layout.lines.length; i++) {
@@ -194,8 +311,8 @@ export class TextAtlas {
       v0: y / page.size,
       u1: (x + physW) / page.size,
       v1: (y + physH) / page.size,
-      logicalWidth: layout.logicalWidth,
-      logicalHeight: layout.logicalHeight,
+      logicalWidth: compactWidth ? physW / this._dpr : layout.logicalWidth,
+      logicalHeight: compactWidth ? physH / this._dpr : layout.logicalHeight,
       lastUsedFrame: this._frameCounter,
     };
 
@@ -244,8 +361,10 @@ export class TextAtlas {
     fontSize: number,
     fontFamily: string,
     maxWidth: number,
-    paddingX: number,
+    paddingLeft: number,
+    paddingRight: number,
     paddingY: number,
+    compactWidth: boolean,
   ): { lines: string[]; lineHeight: number; logicalWidth: number; logicalHeight: number } | null {
     const ctx = this._getMeasureCtx();
     const lineHeight = Math.ceil(fontSize * LINE_HEIGHT_RATIO);
@@ -258,7 +377,10 @@ export class TextAtlas {
 
     const measure = (s: string) => {
       if (ctx) {
-        return ctx.measureText(s).width;
+        const w = ctx.measureText(s).width;
+        if (w > 0 || s.length === 0) {
+          return w;
+        }
       }
       // 无 DOM Canvas2D（例如极简 jsdom 环境）下的回退估算
       let width = 0;
@@ -268,7 +390,7 @@ export class TextAtlas {
       return width;
     };
 
-    const innerMaxWidth = maxWidth > 0 ? Math.max(fontSize, maxWidth - paddingX * 2) : 0;
+    const innerMaxWidth = maxWidth > 0 ? Math.max(fontSize, maxWidth - paddingLeft - paddingRight) : 0;
 
     for (const rawLine of rawLines) {
       if (!innerMaxWidth || measure(rawLine) <= innerMaxWidth) {
@@ -300,7 +422,8 @@ export class TextAtlas {
       }
     }
 
-    const logicalWidth = Math.max(1, Math.ceil(maxLineWidth + paddingX * 2));
+    const exactWidth = Math.max(1, maxLineWidth + paddingLeft + paddingRight);
+    const logicalWidth = compactWidth ? exactWidth : Math.ceil(exactWidth);
     const logicalHeight = Math.max(lineHeight, Math.ceil(wrappedLines.length * lineHeight + paddingY * 2));
 
     return {

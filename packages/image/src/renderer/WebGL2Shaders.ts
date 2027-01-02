@@ -56,7 +56,7 @@ precision highp float;
 
 // Unit quad corner in [0, 1] x [0, 1]
 layout(location = 0) in vec2 a_quad;
-// Per-instance: (x, y, width, height) in logical CSS pixels
+// Per-instance: (x, y, width, height) in origin or screen coordinates
 layout(location = 1) in vec4 a_bounds;
 // Per-instance fill RGBA
 layout(location = 2) in vec4 a_fill;
@@ -66,6 +66,8 @@ layout(location = 3) in vec4 a_stroke;
 layout(location = 4) in vec2 a_params;
 
 uniform vec2 u_resolution;
+uniform vec2 u_viewOffset;
+uniform float u_viewScale;
 
 out vec2 v_localPos;
 out vec2 v_halfSize;
@@ -78,15 +80,16 @@ void main() {
   float strokeW = a_params.x;
   float margin = strokeW * 0.5 + 2.0;
 
-  vec2 size = max(a_bounds.zw, vec2(0.0));
+  vec2 topLeft = a_bounds.xy * u_viewScale + u_viewOffset;
+  vec2 size = max(a_bounds.zw * u_viewScale, vec2(0.0));
   vec2 expandedSize = size + vec2(margin * 2.0);
-  vec2 origin = a_bounds.xy - vec2(margin);
+  vec2 origin = topLeft - vec2(margin);
   vec2 px = origin + a_quad * expandedSize;
 
   vec2 clip = (px / u_resolution) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
 
-  vec2 center = a_bounds.xy + size * 0.5;
+  vec2 center = topLeft + size * 0.5;
   v_localPos = px - center;
   v_halfSize = size * 0.5;
   v_fill = a_fill;
@@ -150,6 +153,8 @@ layout(location = 3) in vec4 a_stroke;
 layout(location = 4) in vec2 a_params;
 
 uniform vec2 u_resolution;
+uniform vec2 u_viewOffset;
+uniform float u_viewScale;
 
 out vec2 v_localPos;
 out float v_radius;
@@ -164,7 +169,8 @@ void main() {
   float extent = radius + strokeW * 0.5 + 2.0;
 
   vec2 localPos = a_quad * extent;
-  vec2 px = a_centerRadius.xy + localPos;
+  vec2 center = a_centerRadius.xy * u_viewScale + u_viewOffset;
+  vec2 px = center + localPos;
 
   vec2 clip = (px / u_resolution) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -218,14 +224,19 @@ export const TRIANGLE_FILL_VERTEX_SHADER = `#version 300 es
 precision highp float;
 
 layout(location = 0) in vec2 a_pos;
-layout(location = 1) in vec4 a_color;
+// Screen-space fixed pixel offset (e.g. arrow wings); zero for normal polygon fills
+layout(location = 1) in vec2 a_offsetPx;
+layout(location = 2) in vec4 a_color;
 
 uniform vec2 u_resolution;
+uniform vec2 u_viewOffset;
+uniform float u_viewScale;
 
 out vec4 v_color;
 
 void main() {
-  vec2 clip = (a_pos / u_resolution) * 2.0 - 1.0;
+  vec2 screenPos = a_pos * u_viewScale + u_viewOffset + a_offsetPx;
+  vec2 clip = (screenPos / u_resolution) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
   v_color = a_color;
 }
@@ -249,16 +260,19 @@ void main() {
 export const POLYLINE_VERTEX_SHADER = `#version 300 es
 precision highp float;
 
-// Screen-space extruded vertex position
-layout(location = 0) in vec2 a_pos;
-// (perpDist, halfWidth, arcLength, dashOn)
-layout(location = 1) in vec4 a_metrics;
-// (dashPeriod, unused)
-layout(location = 2) in float a_dashPeriod;
-// RGBA (with opacity already multiplied into alpha)
+// Unit segment quad: x in {0, 1} along segment, y in {-1, +1} across normal
+layout(location = 0) in vec2 a_quad;
+// Per-instance segment endpoints: (p0.x, p0.y, p1.x, p1.y) in origin or screen space
+layout(location = 1) in vec4 a_endpoints;
+// Per-instance metrics: (halfWidth, origArcStart, dashOn, dashPeriod)
+layout(location = 2) in vec4 a_metrics;
+// Per-instance RGBA (with opacity already multiplied into alpha)
 layout(location = 3) in vec4 a_color;
 
 uniform vec2 u_resolution;
+uniform vec2 u_viewOffset;
+uniform float u_viewScale;
+uniform float u_dpr;
 
 out float v_perpDist;
 out float v_halfWidth;
@@ -268,14 +282,29 @@ out float v_dashPeriod;
 out vec4 v_color;
 
 void main() {
-  vec2 clip = (a_pos / u_resolution) * 2.0 - 1.0;
+  vec2 p0 = a_endpoints.xy * u_viewScale + u_viewOffset;
+  vec2 p1 = a_endpoints.zw * u_viewScale + u_viewOffset;
+  vec2 delta = p1 - p0;
+  float len = length(delta);
+  vec2 dir = (len > 1e-4) ? (delta / len) : vec2(1.0, 0.0);
+  vec2 normal = vec2(-dir.y, dir.x);
+
+  float halfW = a_metrics.x;
+  float aaPad = max(1.25 / u_dpr, 0.85);
+  float extW = halfW + aaPad;
+  float cap = halfW * 0.5;
+
+  vec2 basePos = mix(p0 - dir * cap, p1 + dir * cap, a_quad.x);
+  vec2 px = basePos + normal * (a_quad.y * extW);
+
+  vec2 clip = (px / u_resolution) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
 
-  v_perpDist = a_metrics.x;
-  v_halfWidth = a_metrics.y;
-  v_arcLen = a_metrics.z;
-  v_dashOn = a_metrics.w;
-  v_dashPeriod = a_dashPeriod;
+  v_perpDist = a_quad.y * extW;
+  v_halfWidth = halfW;
+  v_arcLen = a_metrics.y * u_viewScale + a_quad.x * len;
+  v_dashOn = a_metrics.z;
+  v_dashPeriod = a_metrics.w;
   v_color = a_color;
 }
 `;

@@ -1,4 +1,3 @@
-import cloneDeep from 'lodash.clonedeep';
 import type { ILabel } from '@labelu/interface';
 import Color from 'color';
 
@@ -13,7 +12,6 @@ import { ClosedSpline, ShapeText } from '../shapes';
 import type { Group, AxisPoint } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
-import { eventEmitter } from '../singletons';
 import { getActiveEngineContext } from '../core/EngineContext';
 
 export interface PolygonData extends BasicImageAnnotation {
@@ -42,7 +40,6 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   /**
@@ -81,24 +78,28 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
       opacity: visible ? 1 : 0,
     };
 
+    const copiedPoints = data.points.map((p) => ({ x: p.x, y: p.y }));
+
     if (data.type == 'line') {
       group.add(
         new Polygon({
           id: uid(),
-          coordinate: cloneDeep(data.points),
+          coordinate: copiedPoints,
           style: {
             ...commonStyle,
             stroke: strokeColor,
             fill: Color(labelColor).alpha(Annotation.fillOpacity).toString(),
             strokeWidth: Annotation.strokeWidth,
           },
+          mutable: false,
+          indexInRBush: false,
         }),
       );
     } else if (data.type === 'spline') {
       group.add(
         new ClosedSpline({
           id: uid(),
-          coordinate: cloneDeep(data.points),
+          coordinate: copiedPoints,
           controlPoints: data.controlPoints!,
           style: {
             ...commonStyle,
@@ -106,6 +107,8 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
             fill: Color(labelColor).alpha(Annotation.fillOpacity).toString(),
             strokeWidth: Annotation.strokeWidth,
           },
+          mutable: false,
+          indexInRBush: false,
         }),
       );
     } else {
@@ -114,10 +117,26 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
 
     const labelText = AnnotationPolygon.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationPolygon.labelStatic.getAttributeTexts(data.label, data.attributes);
+    const primaryShape = group.shapes[0];
+    const ob = primaryShape.originBBox;
+    const hostOriginSize = { width: ob.maxX - ob.minX, height: ob.maxY - ob.minY };
+
+    // 预计算原始坐标中的最小/最大 y 顶点（均匀正缩放下单调性不变，渲染帧 O(1) 取点）
+    let minYIdx = 0;
+    let maxYIdx = 0;
+    for (let i = 1; i < copiedPoints.length; i++) {
+      if (copiedPoints[i].y < copiedPoints[minYIdx].y) {
+        minYIdx = i;
+      }
+      if (copiedPoints[i].y > copiedPoints[maxYIdx].y) {
+        maxYIdx = i;
+      }
+    }
 
     this.textLabels.push({
       id: `${data.id}-label`,
-      text: this.formatLabelText(labelText),
+      orderPrefix: this.getOrderPrefix(),
+      text: labelText,
       backgroundColor: this.labelColor,
       textColor: '#fff',
       fontSize: 12,
@@ -127,17 +146,17 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
       visible,
       order: data.order,
       onTop: false,
-      bindShape: group.shapes[0],
+      bindShape: primaryShape,
+      hostOriginSize,
+      getScreenPosition: (shape, size, viewOffset, viewScale) => {
+        const p = shape.rawCoordinate[minYIdx] ?? shape.rawCoordinate[0];
+        return {
+          x: viewOffset.x + p.x * viewScale,
+          y: viewOffset.y + p.y * viewScale - size.height - Annotation.strokeWidth - 2,
+        };
+      },
       getPosition: (shape, size) => {
-        // 找到group中y最小的点
-        let point = shape.dynamicCoordinate[0];
-
-        for (const coord of shape.dynamicCoordinate) {
-          if (coord.y < point.y) {
-            point = coord;
-          }
-        }
-
+        const point = shape.dynamicCoordinate[minYIdx] ?? shape.dynamicCoordinate[0];
         return {
           x: point.x,
           y: point.y - size.height - Annotation.strokeWidth - 2,
@@ -159,17 +178,17 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
         visible,
         order: data.order,
         onTop: false,
-        bindShape: group.shapes[0],
+        bindShape: primaryShape,
+        hostOriginSize,
+        getScreenPosition: (shape, _size, viewOffset, viewScale) => {
+          const p = shape.rawCoordinate[maxYIdx] ?? shape.rawCoordinate[0];
+          return {
+            x: viewOffset.x + p.x * viewScale,
+            y: viewOffset.y + p.y * viewScale + Annotation.strokeWidth + 4,
+          };
+        },
         getPosition: (shape) => {
-          // 找到group中y最大的点
-          let point = shape.dynamicCoordinate[0];
-
-          for (const coord of shape.dynamicCoordinate) {
-            if (coord.y > point.y) {
-              point = coord;
-            }
-          }
-
+          const point = shape.dynamicCoordinate[maxYIdx] ?? shape.dynamicCoordinate[0];
           return {
             x: point.x,
             y: point.y + Annotation.strokeWidth + 4,
@@ -241,6 +260,5 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
 
   public destroy(): void {
     super.destroy();
-    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

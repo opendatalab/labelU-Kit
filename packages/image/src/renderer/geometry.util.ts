@@ -165,14 +165,14 @@ export function tessellateClosedSpline(anchors: AxisPoint[], controlPoints: Axis
 }
 
 /**
- * 计算单向/双向箭头三角形顶点（与 Line.shape.ts 保持一致）。
+ * 计算单向/双向箭头两翼相对箭尖的屏幕像素偏移（均匀缩放下角度不变，适合持久化 GPU 顶点缓冲）。
  */
-export function computeArrowTriangle(
+export function computeArrowWingOffsets(
   start: AxisPoint,
   end: AxisPoint,
   headLength: number,
   headAngle: number,
-): [AxisPoint, AxisPoint, AxisPoint] | null {
+): [AxisPoint, AxisPoint] | null {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const len = Math.hypot(dx, dy);
@@ -186,14 +186,34 @@ export function computeArrowTriangle(
   const rightAngle = angle - headAngle;
 
   return [
+    {
+      x: -headLength * Math.cos(leftAngle),
+      y: -headLength * Math.sin(leftAngle),
+    },
+    {
+      x: -headLength * Math.cos(rightAngle),
+      y: -headLength * Math.sin(rightAngle),
+    },
+  ];
+}
+
+/**
+ * 计算单向/双向箭头三角形顶点（与 Line.shape.ts 保持一致）。
+ */
+export function computeArrowTriangle(
+  start: AxisPoint,
+  end: AxisPoint,
+  headLength: number,
+  headAngle: number,
+): [AxisPoint, AxisPoint, AxisPoint] | null {
+  const wings = computeArrowWingOffsets(start, end, headLength, headAngle);
+  if (!wings) {
+    return null;
+  }
+
+  return [
     { x: end.x, y: end.y },
-    {
-      x: end.x - headLength * Math.cos(leftAngle),
-      y: end.y - headLength * Math.sin(leftAngle),
-    },
-    {
-      x: end.x - headLength * Math.cos(rightAngle),
-      y: end.y - headLength * Math.sin(rightAngle),
-    },
+    { x: end.x + wings[0].x, y: end.y + wings[0].y },
+    { x: end.x + wings[1].x, y: end.y + wings[1].y },
   ];
 }

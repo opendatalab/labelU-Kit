@@ -29,6 +29,13 @@ export class CustomRBush extends RBush<RBushItem> {
   private _mapping: Map<string, RBushItem> = new Map();
 
   /**
+   * 索引项中记录的最大屏幕像素外扩半径（如 Point.radius + strokeWidth/2、Polygon.DISTANCE_THRESHOLD）。
+   * 空间索引本身完全建立在原始画布坐标系（originBBox）上，查询时将屏幕坐标和此像素半径换算到原始坐标系，
+   * 从而在平移与缩放期间零重建、零更新 R-Tree。
+   */
+  private _maxScreenPadding = 0;
+
+  /**
    * 待应用的包围盒更新队列
    *
    * @description
@@ -51,9 +58,20 @@ export class CustomRBush extends RBush<RBushItem> {
     }
   }
 
+  public updateMaxScreenPadding(padding: number) {
+    if (padding > this._maxScreenPadding) {
+      this._maxScreenPadding = padding;
+    }
+  }
+
   public insert(item: RBushItem): RBush<RBushItem> {
     if (this._mapping.has(item.id)) {
       this.remove(item);
+    }
+
+    const host = item._shape ?? item._group;
+    if (host && host.screenPadding > this._maxScreenPadding) {
+      this._maxScreenPadding = host.screenPadding;
     }
 
     this._mapping.set(item.id, item);
@@ -104,13 +122,19 @@ export class CustomRBush extends RBush<RBushItem> {
     this._pendingUpdates = new Set();
 
     const applyBBox = (item: RBushItem) => {
-      const bbox = item._shape?.bbox ?? item._group?.bbox;
+      const host = item._shape ?? item._group;
 
-      if (bbox) {
-        item.minX = bbox.minX;
-        item.minY = bbox.minY;
-        item.maxX = bbox.maxX;
-        item.maxY = bbox.maxY;
+      if (host) {
+        const ob = host.originBBox;
+
+        item.minX = ob.minX;
+        item.minY = ob.minY;
+        item.maxX = ob.maxX;
+        item.maxY = ob.maxY;
+
+        if (host.screenPadding > this._maxScreenPadding) {
+          this._maxScreenPadding = host.screenPadding;
+        }
       }
     };
 
@@ -157,6 +181,7 @@ export class CustomRBush extends RBush<RBushItem> {
     // RBush 基类构造函数会调用 clear()，此时子类字段尚未初始化
     this._pendingUpdates?.clear();
     this._mapping?.clear();
+    this._maxScreenPadding = 0;
 
     return super.clear();
   }
@@ -166,17 +191,64 @@ export class CustomRBush extends RBush<RBushItem> {
   };
 
   /**
-   * 扫描给定坐标点附近的图形元素
+   * 扫描给定屏幕坐标点附近的图形元素（自动换算到原始坐标系检索 R-Tree）
    *
-   * @param coordinate 坐标点
-   * @param threshold 阈值
+   * @param coordinate 屏幕坐标点
+   * @param threshold 屏幕像素阈值
    */
   public scanCanvasObject(coordinate: AxisPoint, threshold = 0) {
+    const currentAxis = this._context?.axis ?? axis;
+
+    if (!currentAxis) {
+      const pad = threshold + this._maxScreenPadding;
+      return this.search({
+        minX: coordinate.x - pad,
+        minY: coordinate.y - pad,
+        maxX: coordinate.x + pad,
+        maxY: coordinate.y + pad,
+      });
+    }
+
+    const scale = currentAxis.scale || 1;
+    const origX = currentAxis.getOriginalX(coordinate.x);
+    const origY = currentAxis.getOriginalY(coordinate.y);
+    const pad = (threshold + this._maxScreenPadding) / scale;
+
     return this.search({
-      minX: coordinate.x - threshold,
-      minY: coordinate.y - threshold,
-      maxX: coordinate.x + threshold,
-      maxY: coordinate.y + threshold,
+      minX: origX - pad,
+      minY: origY - pad,
+      maxX: origX + pad,
+      maxY: origY + pad,
+    });
+  }
+
+  /**
+   * 查询当前逻辑视口（含像素余量）内可见的所有索引项
+   */
+  public searchViewport(viewWidth: number, viewHeight: number, marginPx = 32) {
+    const currentAxis = this._context?.axis ?? axis;
+    const totalMargin = marginPx + this._maxScreenPadding;
+
+    if (!currentAxis) {
+      return this.search({
+        minX: -totalMargin,
+        minY: -totalMargin,
+        maxX: viewWidth + totalMargin,
+        maxY: viewHeight + totalMargin,
+      });
+    }
+
+    const scale = currentAxis.scale || 1;
+    const minX = currentAxis.getOriginalX(-totalMargin);
+    const minY = currentAxis.getOriginalY(-totalMargin);
+    const maxX = currentAxis.getOriginalX(viewWidth + totalMargin);
+    const maxY = currentAxis.getOriginalY(viewHeight + totalMargin);
+
+    return this.search({
+      minX: Math.min(minX, maxX),
+      minY: Math.min(minY, maxY),
+      maxX: Math.max(minX, maxX) + 1 / scale,
+      maxY: Math.max(minY, maxY) + 1 / scale,
     });
   }
 

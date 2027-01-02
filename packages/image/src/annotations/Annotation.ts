@@ -1,7 +1,7 @@
 import type { Line } from '../shapes';
 import type { BasicImageAnnotation, ToolName } from '../interface';
 import { Group } from '../shapes/Group';
-import { eventEmitter, monitor } from '../singletons';
+import { monitor } from '../singletons';
 import { DEFAULT_LABEL_COLOR } from '../constant';
 import { DomPortal } from '../core/DomPortal';
 import { EInternalEvent } from '../enums/internalEvent.enum';
@@ -123,8 +123,16 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
 
   static rotationThreshold = 90;
 
-  static calculateTextPositionBySize({ shape, size, isAboveLine }: TextPositionSizeParams): TextPosition {
-    const { angle, rotate, centerX, centerY } = shape.getLineInfo();
+  static calculateTextPositionByCoords(
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+    size: { width: number; height: number },
+    isAboveLine: boolean,
+  ): TextPosition {
+    const angle = Math.atan2(end.y - start.y, end.x - start.x);
+    const rotate = angle * (180 / Math.PI);
+    const centerX = (start.x + end.x) / 2;
+    const centerY = (start.y + end.y) / 2;
 
     // 根据角度决定偏移方向
     let perpendicularAngle: number;
@@ -147,6 +155,15 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
     return { x, y, rotate: finalRotate };
   }
 
+  static calculateTextPositionBySize({ shape, size, isAboveLine }: TextPositionSizeParams): TextPosition {
+    return Annotation.calculateTextPositionByCoords(
+      shape.dynamicCoordinate[0],
+      shape.dynamicCoordinate[1],
+      size,
+      isAboveLine,
+    );
+  }
+
   static calculateTextPosition({ shape, container, isAboveLine }: TextPositionParams): TextPosition {
     return Annotation.calculateTextPositionBySize({
       shape,
@@ -157,6 +174,7 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
 
   static createLineTextLabel(params: {
     id: string;
+    orderPrefix?: string;
     text: string;
     backgroundColor: string;
     isAboveLine: boolean;
@@ -167,6 +185,7 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
   }): TextLabelSpec {
     return {
       id: params.id,
+      orderPrefix: params.orderPrefix,
       text: params.text,
       backgroundColor: params.backgroundColor,
       textColor: '#fff',
@@ -179,6 +198,15 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
       order: params.order,
       onTop: false,
       bindShape: params.bindShape,
+      getScreenPosition: (shape, size, viewOffset, viewScale) => {
+        const raw = shape.rawCoordinate;
+        return Annotation.calculateTextPositionByCoords(
+          { x: viewOffset.x + raw[0].x * viewScale, y: viewOffset.y + raw[0].y * viewScale },
+          { x: viewOffset.x + raw[1].x * viewScale, y: viewOffset.y + raw[1].y * viewScale },
+          size,
+          params.isAboveLine,
+        );
+      },
       getPosition: (shape, size) =>
         Annotation.calculateTextPositionBySize({
           shape: shape as Line,
@@ -206,8 +234,10 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
     });
   }
 
+  protected _isHovered = false;
+
   public get isHovered() {
-    return false;
+    return this._isHovered;
   }
 
   constructor({ id, data, style, hoveredStyle, showOrder, name }: AnnotationParams<Data, Style>) {
@@ -217,17 +247,20 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
     this.hoveredStyle = hoveredStyle;
     this.showOrder = showOrder;
     this.name = name;
-    this.group = new Group(id, data.order);
+    this.group = new Group(id, data.order, false, false);
 
     // 建立order和id的映射关系
     (this._context?.monitor ?? monitor)?.setOrderIndexedAnnotationIds(data.order, id);
 
     this.group.on(EInternalEvent.MouseOver, this.__handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this.__handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this.__handleMouseOut);
   }
 
   private __handleMouseOver = () => {
+    if (this._isHovered) {
+      return;
+    }
+    this._isHovered = true;
     this.doms.forEach((dom) => dom.toTop());
     if (this.textLabels.length > 0) {
       this.textLabels.forEach((label) => {
@@ -238,6 +271,10 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
   };
 
   private __handleMouseOut = () => {
+    if (!this._isHovered) {
+      return;
+    }
+    this._isHovered = false;
     this.doms.forEach((dom) => dom.resetZIndex());
     if (this.textLabels.length > 0) {
       let changed = false;
@@ -279,8 +316,11 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
     this.group.destroy();
     this.group.off(EInternalEvent.MouseOver, this.__handleMouseOver);
     this.group.off(EInternalEvent.MouseOut, this.__handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this.__handleMouseOut);
     this._context?.markDirty({ static: true });
+  }
+
+  protected getOrderPrefix(): string | undefined {
+    return this.showOrder ? `${this.data.order} ` : undefined;
   }
 
   protected formatLabelText(text: string) {

@@ -78,6 +78,13 @@ export interface AnnotatorOptions {
    */
   renderer?: 'auto' | 'webgl' | 'canvas2d';
 
+  /**
+   * 高密度场景下单帧最大渲染的非置顶标签数量（0 表示不限制）
+   *
+   * @default 500
+   */
+  maxVisibleLabels?: number;
+
   requestEdit?: (
     type: EditType,
     payload: {
@@ -126,6 +133,8 @@ export default class AnnotatorConfig {
 
   public renderer: 'auto' | 'webgl' | 'canvas2d' = 'auto';
 
+  public maxVisibleLabels: number = 500;
+
   public requestEdit?: (
     type: EditType,
     payload: {
@@ -151,6 +160,7 @@ export default class AnnotatorConfig {
     this.fillOpacity = options.fillOpacity;
     this.strokeOpacity = options.strokeOpacity;
     this.renderer = options.renderer ?? 'auto';
+    this.maxVisibleLabels = options.maxVisibleLabels ?? 500;
     this.requestEdit = options.requestEdit;
   }
 }

@@ -24,57 +24,34 @@ export class ClosedSpline extends Shape<PolygonStyle> {
     headAngle: 30,
   };
 
+  private _rawControlPoints: AxisPoint[];
+
   private _controlPoints: AxisPoint[];
 
   private _dynamicControlPoints: AxisPoint[];
 
+  private _cachedCtrlAxisVersion = -1;
+
+  private _cachedCtrlGeomVersion = -1;
+
   public style: Required<PolygonStyle> = ClosedSpline.DEFAULT_STYLE;
 
-  constructor({ id, controlPoints, coordinate, style }: ClosedSplineParams) {
-    super(id, coordinate);
+  constructor({ id, controlPoints, coordinate, style, mutable, indexInRBush }: ClosedSplineParams) {
+    super(id, coordinate, { mutable, indexInRBush, deferInit: true });
 
-    this._controlPoints = new Proxy(controlPoints, this._coordinateHandler);
+    this._rawControlPoints = controlPoints;
+    this._controlPoints = this._mutable ? new Proxy(controlPoints, this._coordinateHandler) : controlPoints;
     this._dynamicControlPoints = controlPoints;
 
     if (style) {
       this.style = { ...this.style, ...style };
     }
 
-    // 更新坐标时也更新控制点坐标
-    this.onCoordinateChange(() => {
-      const { _controlPoints, dynamicCoordinate } = this;
+    this.update();
+  }
 
-      this._dynamicControlPoints = _controlPoints.map((point) => {
-        return axis!.getScaledCoord(point);
-      });
-
-      let minX = Infinity,
-        minY = Infinity,
-        maxX = -Infinity,
-        maxY = -Infinity;
-
-      for (let i = 0; i < dynamicCoordinate.length; i += 1) {
-        const { x, y } = dynamicCoordinate[i];
-
-        if (i === 0) {
-          minX = maxX = x;
-          minY = maxY = y;
-        } else {
-          minX = Math.min(minX, x);
-          minY = Math.min(minY, y);
-          maxX = Math.max(maxX, x);
-          maxY = Math.max(maxY, y);
-        }
-      }
-
-      // TODO: 更新曲线bbox，目前是使用切点组成的bbox
-      this.bbox = {
-        minX,
-        minY,
-        maxX,
-        maxY,
-      };
-    });
+  protected _computeScreenPadding(): number {
+    return (this.style.strokeWidth ?? 0) + 4;
   }
 
   public serialize() {
@@ -92,7 +69,8 @@ export class ClosedSpline extends Shape<PolygonStyle> {
 
   public set controlPoints(coordinate: AxisPoint[]) {
     if (Array.isArray(coordinate)) {
-      this._controlPoints = new Proxy(coordinate, this._coordinateHandler);
+      this._rawControlPoints = coordinate;
+      this._controlPoints = this._mutable ? new Proxy(coordinate, this._coordinateHandler) : coordinate;
 
       this.update();
     } else {
@@ -104,8 +82,12 @@ export class ClosedSpline extends Shape<PolygonStyle> {
     return this._controlPoints;
   }
 
+  public get rawControlPoints(): AxisPoint[] {
+    return this._rawControlPoints;
+  }
+
   public get plainControlPoints() {
-    return this._controlPoints.map((point) => {
+    return this._rawControlPoints.map((point) => {
       return {
         x: point.x,
         y: point.y,
@@ -114,6 +96,29 @@ export class ClosedSpline extends Shape<PolygonStyle> {
   }
 
   public get dynamicControlPoints() {
+    const currentAxis = this._context?.axis ?? axis;
+    const axisVer = currentAxis ? currentAxis.transformVersion : 0;
+
+    if (this._cachedCtrlAxisVersion !== axisVer || this._cachedCtrlGeomVersion !== this._geomVersion) {
+      const raw = this._rawControlPoints;
+      const out = new Array<AxisPoint>(raw.length);
+      if (currentAxis) {
+        const ox = currentAxis.offsetX;
+        const oy = currentAxis.offsetY;
+        const scale = currentAxis.scale;
+        for (let i = 0; i < raw.length; i++) {
+          out[i] = { x: ox + raw[i].x * scale, y: oy + raw[i].y * scale };
+        }
+      } else {
+        for (let i = 0; i < raw.length; i++) {
+          out[i] = { x: raw[i].x, y: raw[i].y };
+        }
+      }
+      this._dynamicControlPoints = out;
+      this._cachedCtrlAxisVersion = axisVer;
+      this._cachedCtrlGeomVersion = this._geomVersion;
+    }
+
     return this._dynamicControlPoints;
   }
 

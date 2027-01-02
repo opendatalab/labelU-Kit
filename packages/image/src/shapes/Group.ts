@@ -3,7 +3,7 @@ import type { BBox } from 'rbush';
 
 import { EInternalEvent } from '../enums';
 import type { RBushItem } from '../core/CustomRBush';
-import { eventEmitter, rbush } from '../singletons';
+import { axis, eventEmitter, rbush } from '../singletons';
 import type { PointStyle, AxisPoint } from './Point.shape';
 import { ShapeText } from './Text.shape';
 import type { AllShape } from './types';
@@ -26,14 +26,29 @@ export class Group<T extends AllShape = AllShape> {
   public order: number;
 
   /**
-   * 图形组的包围盒
+   * 原始画布坐标系包围盒（平移/缩放期间无需重建）
    */
-  public bbox: BBox = {
+  private _originBBox: BBox = {
     minX: 0,
     minY: 0,
     maxX: 0,
     maxY: 0,
   };
+
+  private _screenPadding = 0;
+
+  private _geomVersion = 0;
+
+  private _bbox: BBox = {
+    minX: 0,
+    minY: 0,
+    maxX: 0,
+    maxY: 0,
+  };
+
+  private _cachedBBoxAxisVersion = -1;
+
+  private _cachedBBoxGeomVersion = -1;
 
   private _cachedRBush: RBushItem | null = null;
 
@@ -48,24 +63,27 @@ export class Group<T extends AllShape = AllShape> {
    */
   public isTop: boolean = false;
 
-  constructor(id: string, order: number, isTop?: boolean) {
+  /** 是否监听编辑态事件（静态 Annotation 组传 false，彻底消除海量标注全局事件监听） */
+  private _dynamicEvents: boolean;
+
+  constructor(id: string, order: number, isTop?: boolean, dynamicEvents?: boolean) {
     this.id = id;
     this.order = order;
-    this._bindEvents();
     this.isTop = isTop || false;
+    this._dynamicEvents = dynamicEvents ?? Boolean(isTop);
+    if (this._dynamicEvents) {
+      this._bindEvents();
+    }
   }
 
   private _bindEvents() {
     const emitter = this._context?.eventEmitter ?? eventEmitter;
-    // 组合的变化只需要在移动结束和缩放结束后更新
-    emitter.on(EInternalEvent.PanEnd, this._onAxisChange);
-    emitter.on(EInternalEvent.LeftMouseUp, this._onAxisChange);
-    emitter.on(EInternalEvent.AnnotationMove, this._onAxisChange);
-    emitter.on(EInternalEvent.Zoom, this._onAxisChange);
+    // 仅动态草稿/编辑态需要响应鼠标抬起与整体移动；平移和缩放已由 originBBox 空间索引完全解耦
+    emitter.on(EInternalEvent.LeftMouseUp, this._onGeometryMutated);
+    emitter.on(EInternalEvent.AnnotationMove, this._onGeometryMutated);
   }
 
-  private _onAxisChange = () => {
-    // 组合在图形之后创建，所以需要延迟一帧更新
+  private _onGeometryMutated = () => {
     Promise.resolve().then(() => {
       runWithEngineContext(this._context, () => {
         this._updateBBox()._updateRBush();
@@ -73,52 +91,110 @@ export class Group<T extends AllShape = AllShape> {
     });
   };
 
+  public get originBBox(): BBox {
+    return this._originBBox;
+  }
+
+  public get screenPadding(): number {
+    return this._screenPadding;
+  }
+
+  public get bbox(): BBox {
+    const currentAxis = this._context?.axis ?? axis;
+    const axisVer = currentAxis ? currentAxis.transformVersion : 0;
+
+    if (this._cachedBBoxAxisVersion !== axisVer || this._cachedBBoxGeomVersion !== this._geomVersion) {
+      const ob = this._originBBox;
+      const pad = this._screenPadding;
+
+      if (currentAxis) {
+        const ox = currentAxis.offsetX;
+        const oy = currentAxis.offsetY;
+        const scale = currentAxis.scale;
+        this._bbox = {
+          minX: ox + ob.minX * scale - pad,
+          minY: oy + ob.minY * scale - pad,
+          maxX: ox + ob.maxX * scale + pad,
+          maxY: oy + ob.maxY * scale + pad,
+        };
+      } else {
+        this._bbox = {
+          minX: ob.minX - pad,
+          minY: ob.minY - pad,
+          maxX: ob.maxX + pad,
+          maxY: ob.maxY + pad,
+        };
+      }
+
+      this._cachedBBoxAxisVersion = axisVer;
+      this._cachedBBoxGeomVersion = this._geomVersion;
+    }
+
+    return this._bbox;
+  }
+
   public update() {
     this._updateBBox()._updateRBush();
     this._context?.markDirty({ static: true, draft: true });
   }
 
   private _updateBBox() {
+    const shapes = this._shapes;
+    if (shapes.length === 0) {
+      this._originBBox = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+      this._screenPadding = 0;
+      this._geomVersion += 1;
+      return this;
+    }
+
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
+    let maxPad = 0;
 
-    for (let i = 0; i < this.shapes.length; i += 1) {
-      const shape = this.shapes[i];
+    for (let i = 0; i < shapes.length; i += 1) {
+      const shape = shapes[i];
+      const ob = shape.originBBox;
+      const pad = shape.screenPadding;
 
-      minX = Math.min(minX, shape.bbox.minX);
-      minY = Math.min(minY, shape.bbox.minY);
-      maxX = Math.max(maxX, shape.bbox.maxX);
-      maxY = Math.max(maxY, shape.bbox.maxY);
+      if (ob.minX < minX) minX = ob.minX;
+      if (ob.minY < minY) minY = ob.minY;
+      if (ob.maxX > maxX) maxX = ob.maxX;
+      if (ob.maxY > maxY) maxY = ob.maxY;
+      if (pad > maxPad) maxPad = pad;
     }
 
-    this.bbox = {
+    this._originBBox = {
       minX,
       minY,
       maxX,
       maxY,
     };
+    this._screenPadding = maxPad;
+    this._geomVersion += 1;
 
     return this;
   }
 
   private _updateRBush() {
-    const { bbox } = this;
+    const ob = this._originBBox;
 
     if (!this._cachedRBush) {
       this._cachedRBush = {
-        minX: bbox.minX,
-        minY: bbox.minY,
-        maxX: bbox.maxX,
-        maxY: bbox.maxY,
+        minX: ob.minX,
+        minY: ob.minY,
+        maxX: ob.maxX,
+        maxY: ob.maxY,
         id: this.id,
         _group: this,
       };
     }
 
+    const targetRBush = this._context?.rbush ?? rbush;
+    targetRBush.updateMaxScreenPadding(this._screenPadding);
     // 延迟到下一次查询前统一应用，避免高频坐标变化时逐条更新空间索引
-    (this._context?.rbush ?? rbush).queueUpdate(this._cachedRBush);
+    targetRBush.queueUpdate(this._cachedRBush);
 
     return this;
   }
@@ -266,11 +342,11 @@ export class Group<T extends AllShape = AllShape> {
     });
     this._shapeMapping.clear();
     this._event.removeAllListeners();
-    const emitter = this._context?.eventEmitter ?? eventEmitter;
-    emitter.off(EInternalEvent.PanEnd, this._onAxisChange);
-    emitter.off(EInternalEvent.LeftMouseUp, this._onAxisChange);
-    emitter.off(EInternalEvent.AnnotationMove, this._onAxisChange);
-    emitter.off(EInternalEvent.Zoom, this._onAxisChange);
+    if (this._dynamicEvents) {
+      const emitter = this._context?.eventEmitter ?? eventEmitter;
+      emitter.off(EInternalEvent.LeftMouseUp, this._onGeometryMutated);
+      emitter.off(EInternalEvent.AnnotationMove, this._onGeometryMutated);
+    }
   }
 
   public clear() {

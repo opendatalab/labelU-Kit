@@ -11,7 +11,6 @@ import type { Group } from '../shapes';
 import { Spline, ShapeText } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
-import { eventEmitter } from '../singletons';
 import { getActiveEngineContext } from '../core/EngineContext';
 
 export interface PointItem extends AxisPoint {
@@ -42,7 +41,6 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
@@ -113,6 +111,8 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
           id: data.points[i - 1].id,
           coordinate: [startPoint, endPoint],
           style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth },
+          mutable: false,
+          indexInRBush: false,
         });
 
         group.add(line);
@@ -131,6 +131,8 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
           coordinate: [startPoint, endPoint],
           controlPoints: [{ ...startControl }, { ...endControl }],
           style: { ...commonStyle, stroke: strokeColor, strokeWidth: Annotation.strokeWidth },
+          mutable: false,
+          indexInRBush: false,
         });
 
         group.add(curve);
@@ -141,10 +143,12 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
 
     const labelText = AnnotationLine.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationLine.labelStatic.getAttributeTexts(data.label, data.attributes);
+    const firstShape = group.shapes[0] as Line;
 
     this.textLabels.push({
       id: `${data.id}-label`,
-      text: this.formatLabelText(labelText),
+      orderPrefix: this.getOrderPrefix(),
+      text: labelText,
       backgroundColor: this.labelColor,
       textColor: '#fff',
       fontSize: 12,
@@ -154,7 +158,14 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
       visible,
       order: data.order,
       onTop: false,
-      bindShape: group.shapes[0] as Line,
+      bindShape: firstShape,
+      getScreenPosition: (shape, size, viewOffset, viewScale) => {
+        const p = shape.rawCoordinate[0];
+        return {
+          x: viewOffset.x + p.x * viewScale,
+          y: viewOffset.y + p.y * viewScale - size.height,
+        };
+      },
       getPosition: (shape, size) => ({
         x: shape.dynamicCoordinate[0].x,
         y: shape.dynamicCoordinate[0].y - size.height,
@@ -175,7 +186,14 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
         visible,
         order: data.order,
         onTop: false,
-        bindShape: group.shapes[0],
+        bindShape: firstShape,
+        getScreenPosition: (shape, _size, viewOffset, viewScale) => {
+          const p = shape.rawCoordinate[0];
+          return {
+            x: viewOffset.x + p.x * viewScale,
+            y: viewOffset.y + p.y * viewScale,
+          };
+        },
         getPosition: (shape) => ({
           x: shape.dynamicCoordinate[0].x,
           y: shape.dynamicCoordinate[0].y,
@@ -232,6 +250,5 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
 
   public destroy(): void {
     super.destroy();
-    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

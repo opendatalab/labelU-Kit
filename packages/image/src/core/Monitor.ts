@@ -322,8 +322,11 @@ export class Monitor {
     }
 
     const { hoveredGroup, hoveredShape } = this;
-    const rbushItems = rbush.scanCanvasObject({ x: e.offsetX, y: e.offsetY });
-    const orderIndexedGroup: any[] = [];
+    const currentAxis = this._context?.axis ?? axis;
+    const currentRBush = this._context?.rbush ?? rbush;
+    const rbushItems = currentRBush.scanCanvasObject({ x: e.offsetX, y: e.offsetY });
+    let maxOrder = -1;
+    let maxOrderGroup: any | null = null;
     let topGroup: any | null = null;
 
     const oldHoveredShape = hoveredShape;
@@ -336,8 +339,11 @@ export class Monitor {
         });
 
         // 隐藏的标注不触发事件
-        if (isUnderCursor && rbushItem._group.shapes[0].style.opacity !== 0) {
-          orderIndexedGroup[rbushItem._group.order] = rbushItem._group;
+        if (isUnderCursor && rbushItem._group.shapes[0]?.style.opacity !== 0) {
+          if (rbushItem._group.order >= maxOrder) {
+            maxOrder = rbushItem._group.order;
+            maxOrderGroup = rbushItem._group;
+          }
 
           // NOTE: 曲线的控制点是一个group，不是shape，单独处理
           // @ts-ignore
@@ -354,19 +360,31 @@ export class Monitor {
         this.hoveredShape = rbushItem._shape as any;
       }
     }
-    // 最后一个表示order最大的group
-    const lastGroup = topGroup || orderIndexedGroup[orderIndexedGroup.length - 1];
+    // 优先置顶/控制组，其次取 order 最大的 group
+    const lastGroup = topGroup || maxOrderGroup;
 
     // 向group发送鼠标悬浮事件
     if (lastGroup) {
-      lastGroup.emit(EInternalEvent.MouseOver, e);
+      const groupChanged = !hoveredGroup || hoveredGroup.id !== lastGroup.id;
+      if (groupChanged) {
+        if (hoveredGroup) {
+          // 向上一次hover的group发送鼠标离开事件，避免多个group同时hover
+          hoveredGroup.emit(EInternalEvent.MouseOut, e);
+          hoveredGroup.each((shape) => {
+            shape.emit(EInternalEvent.ShapeOut, e);
+          });
+        }
+        lastGroup.emit(EInternalEvent.MouseOver, e);
+      }
 
       lastGroup.reverseEach((shape: any) => {
         // 曲线的slopeEdge是一个group，不是shape
         if (shape instanceof Group) {
           shape.reverseEach((innerShape: any) => {
             if (innerShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-              innerShape.emit(EInternalEvent.ShapeOver, e, innerShape);
+              if (!this.hoveredShape || this.hoveredShape.id !== innerShape.id) {
+                innerShape.emit(EInternalEvent.ShapeOver, e, innerShape);
+              }
 
               if (hoveredShape && hoveredShape.id !== innerShape.id) {
                 hoveredShape.emit(EInternalEvent.ShapeOut, e, hoveredShape);
@@ -379,7 +397,9 @@ export class Monitor {
           });
           return false;
         } else if (shape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-          shape.emit(EInternalEvent.ShapeOver, e, shape);
+          if (!this.hoveredShape || this.hoveredShape.id !== shape.id) {
+            shape.emit(EInternalEvent.ShapeOver, e, shape);
+          }
 
           this.hoveredShape = shape;
           // 只给一个shape发送事件，避免多个shape同时hover
@@ -387,41 +407,37 @@ export class Monitor {
         }
       });
 
-      if (hoveredGroup && hoveredGroup.id !== lastGroup.id) {
-        // 向上一次hover的group发送鼠标离开事件，避免多个group同时hover
-        hoveredGroup.emit(EInternalEvent.MouseOut, e);
-      }
-
       if (oldHoveredShape && oldHoveredShape.id !== this.hoveredShape?.id) {
         oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
       }
 
       this.hoveredGroup = lastGroup;
-
-      for (const rbushItem of rbushItems) {
-        if (rbushItem._group && lastGroup.id !== rbushItem._group.id) {
-          // 向其他group发送鼠标离开事件
-          rbushItem._group.emit(EInternalEvent.MouseOut, e);
-          rbushItem._group.each((shape) => {
-            shape.emit(EInternalEvent.ShapeOut, e);
-          });
-        }
-      }
     } else {
-      eventEmitter.emit(EInternalEvent.NoTarget, e);
+      if (hoveredGroup) {
+        hoveredGroup.emit(EInternalEvent.MouseOut, e);
+        hoveredGroup.each((shape) => {
+          shape.emit(EInternalEvent.ShapeOut, e);
+        });
+        this._emitter.emit(EInternalEvent.NoTarget, e);
+        this.hoveredGroup = null;
+      }
 
-      if (this.hoveredShape) {
+      if (this.hoveredShape && (!oldHoveredShape || oldHoveredShape.id !== this.hoveredShape.id)) {
         this.hoveredShape.emit(EInternalEvent.ShapeOver, e, this.hoveredShape);
       }
 
       if (oldHoveredShape && !oldHoveredShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
         oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
-        this.hoveredShape = null;
+        if (this.hoveredShape?.id === oldHoveredShape.id) {
+          this.hoveredShape = null;
+        }
       }
 
-      rbush.nearestPoint?.destroy();
-      rbush.nearestPoint = null;
-      this.hoveredGroup = null;
+      if (currentRBush.nearestPoint) {
+        currentRBush.nearestPoint.destroy();
+        currentRBush.nearestPoint = null;
+      }
+      void currentAxis;
     }
   };
 

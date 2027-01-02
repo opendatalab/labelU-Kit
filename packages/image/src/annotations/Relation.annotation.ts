@@ -12,7 +12,7 @@ import type { PointStyle, PolygonStyle, RectStyle } from '../shapes';
 import { ShapeText } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
-import { axis, eventEmitter } from '../singletons';
+import { axis } from '../singletons';
 import { getActiveEngineContext } from '../core/EngineContext';
 import type { PolygonData } from './Polygon.annotation';
 import type { RectData } from './Rect.annotation';
@@ -97,7 +97,6 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
   private _setupEventListeners(): void {
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   /**
@@ -125,6 +124,8 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
         stroke: this.strokeColor,
         strokeWidth: Annotation.strokeWidth,
       },
+      mutable: false,
+      indexInRBush: false,
     });
   }
 
@@ -172,7 +173,8 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
     this.textLabels.push(
       Annotation.createLineTextLabel({
         id: `${data.id}-label`,
-        text: this.formatLabelText(labelText),
+        orderPrefix: this.getOrderPrefix(),
+        text: labelText,
         backgroundColor: this.labelColor,
         isAboveLine: false, // 标签文本在线条下方
         order: data.order,
@@ -256,6 +258,5 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
    */
   public destroy(): void {
     super.destroy();
-    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

@@ -15,8 +15,16 @@ import type { CrossCursorRenderItem, DrawCommand, TextLabelSpec } from './types'
 
 /**
  * 将引擎的 Shape / Group 递归转换为后端无关的 DrawCommand 列表。
+ *
+ * @param coordSpace
+ * - 'origin': 输出原始画布坐标（供静态层持久化 GPU VBO，平移/缩放由 Shader Uniform 完成）
+ * - 'screen': 输出动态屏幕坐标（供草稿/草图/吸附点等每帧编辑态覆盖层）
  */
-export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | undefined, out: DrawCommand[]): void {
+export function collectShapeCommands(
+  shapeOrGroup: Shape<any> | Group | null | undefined,
+  out: DrawCommand[],
+  coordSpace: 'origin' | 'screen' = 'screen',
+): void {
   if (!shapeOrGroup) {
     return;
   }
@@ -24,24 +32,48 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
   if (shapeOrGroup instanceof Group) {
     const shapes = shapeOrGroup.shapes;
     for (let i = 0; i < shapes.length; i++) {
-      collectShapeCommands(shapes[i], out);
+      collectShapeCommands(shapes[i], out, coordSpace);
     }
     return;
   }
 
+  const useOrigin = coordSpace === 'origin';
+
   if (shapeOrGroup instanceof Rect) {
-    const { style, dynamicCoordinate, bbox } = shapeOrGroup;
+    const { style } = shapeOrGroup;
     const opacity = style.opacity ?? 1;
-    if (opacity <= 0 || dynamicCoordinate.length === 0) {
+    const coords = useOrigin ? shapeOrGroup.rawCoordinate : shapeOrGroup.dynamicCoordinate;
+    if (opacity <= 0 || coords.length === 0) {
       return;
     }
+
+    let x: number;
+    let y: number;
+    let w: number;
+    let h: number;
+
+    if (useOrigin) {
+      const rw = shapeOrGroup.width;
+      const rh = shapeOrGroup.height;
+      x = rw >= 0 ? coords[0].x : coords[0].x + rw;
+      y = rh >= 0 ? coords[0].y : coords[0].y + rh;
+      w = Math.abs(rw);
+      h = Math.abs(rh);
+    } else {
+      const { bbox } = shapeOrGroup;
+      x = bbox.minX;
+      y = bbox.minY;
+      w = bbox.maxX - bbox.minX;
+      h = bbox.maxY - bbox.minY;
+    }
+
     out.push({
       kind: 'rect',
       item: {
-        x: dynamicCoordinate[0].x,
-        y: dynamicCoordinate[0].y,
-        width: bbox.maxX - bbox.minX,
-        height: bbox.maxY - bbox.minY,
+        x,
+        y,
+        width: w,
+        height: h,
         fill: parseColorRGBA(style.fill),
         stroke: parseColorRGBA(style.stroke),
         strokeWidth: style.strokeWidth ?? 0,
@@ -52,16 +84,17 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
   }
 
   if (shapeOrGroup instanceof Point) {
-    const { style, dynamicCoordinate } = shapeOrGroup;
+    const { style } = shapeOrGroup;
     const opacity = style.opacity ?? 1;
-    if (opacity <= 0 || dynamicCoordinate.length === 0) {
+    const coords = useOrigin ? shapeOrGroup.rawCoordinate : shapeOrGroup.dynamicCoordinate;
+    if (opacity <= 0 || coords.length === 0) {
       return;
     }
     out.push({
       kind: 'point',
       item: {
-        x: dynamicCoordinate[0].x,
-        y: dynamicCoordinate[0].y,
+        x: coords[0].x,
+        y: coords[0].y,
         radius: style.radius ?? 3,
         fill: parseColorRGBA(style.fill),
         stroke: parseColorRGBA(style.stroke),
@@ -73,9 +106,10 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
   }
 
   if (shapeOrGroup instanceof Polygon) {
-    const { style, dynamicCoordinate } = shapeOrGroup;
+    const { style } = shapeOrGroup;
     const opacity = style.opacity ?? 1;
-    if (opacity <= 0 || dynamicCoordinate.length < 2) {
+    const coords = useOrigin ? shapeOrGroup.rawCoordinate : shapeOrGroup.dynamicCoordinate;
+    if (opacity <= 0 || coords.length < 2) {
       return;
     }
 
@@ -88,7 +122,7 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
       out.push({
         kind: 'polyline',
         item: {
-          points: dynamicCoordinate,
+          points: coords,
           closed: true,
           stroke,
           strokeWidth,
@@ -99,11 +133,11 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
       });
     }
 
-    if (!isTransparentRGBA(fill) && dynamicCoordinate.length >= 3) {
+    if (!isTransparentRGBA(fill) && coords.length >= 3) {
       out.push({
         kind: 'polygonFill',
         item: {
-          points: dynamicCoordinate,
+          points: coords,
           fill,
           opacity,
           cacheKey: shapeOrGroup.id,
@@ -114,13 +148,15 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
   }
 
   if (shapeOrGroup instanceof ClosedSpline) {
-    const { style, dynamicCoordinate, dynamicControlPoints } = shapeOrGroup;
+    const { style } = shapeOrGroup;
     const opacity = style.opacity ?? 1;
-    if (opacity <= 0 || dynamicCoordinate.length < 2) {
+    const coords = useOrigin ? shapeOrGroup.rawCoordinate : shapeOrGroup.dynamicCoordinate;
+    const ctrlPts = useOrigin ? shapeOrGroup.rawControlPoints : shapeOrGroup.dynamicControlPoints;
+    if (opacity <= 0 || coords.length < 2) {
       return;
     }
 
-    const tessellated = tessellateClosedSpline(dynamicCoordinate, dynamicControlPoints, 0.5);
+    const tessellated = tessellateClosedSpline(coords, ctrlPts, useOrigin ? 0.25 : 0.5);
     const fill = parseColorRGBA(style.fill);
     const stroke = parseColorRGBA(style.stroke);
     const strokeWidth = style.strokeWidth ?? 0;
@@ -154,9 +190,11 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
   }
 
   if (shapeOrGroup instanceof Spline) {
-    const { style, dynamicCoordinate, dynamicControlPoints } = shapeOrGroup;
+    const { style } = shapeOrGroup;
     const opacity = style.opacity ?? 1;
-    if (opacity <= 0 || dynamicCoordinate.length < 2 || dynamicControlPoints.length < 2) {
+    const coords = useOrigin ? shapeOrGroup.rawCoordinate : shapeOrGroup.dynamicCoordinate;
+    const ctrlPts = useOrigin ? shapeOrGroup.rawControlPoints : shapeOrGroup.dynamicControlPoints;
+    if (opacity <= 0 || coords.length < 2 || ctrlPts.length < 2) {
       return;
     }
 
@@ -166,13 +204,7 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
       return;
     }
 
-    const tessellated = tessellateCubicBezier(
-      dynamicCoordinate[0],
-      dynamicControlPoints[0],
-      dynamicControlPoints[1],
-      dynamicCoordinate[1],
-      0.5,
-    );
+    const tessellated = tessellateCubicBezier(coords[0], ctrlPts[0], ctrlPts[1], coords[1], useOrigin ? 0.25 : 0.5);
 
     out.push({
       kind: 'polyline',
@@ -190,9 +222,10 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
   }
 
   if (shapeOrGroup instanceof Line) {
-    const { style, dynamicCoordinate } = shapeOrGroup;
+    const { style } = shapeOrGroup;
     const opacity = style.opacity ?? 1;
-    if (opacity <= 0 || dynamicCoordinate.length < 2) {
+    const coords = useOrigin ? shapeOrGroup.rawCoordinate : shapeOrGroup.dynamicCoordinate;
+    if (opacity <= 0 || coords.length < 2) {
       return;
     }
 
@@ -205,7 +238,7 @@ export function collectShapeCommands(shapeOrGroup: Shape<any> | Group | null | u
     out.push({
       kind: 'polyline',
       item: {
-        points: dynamicCoordinate,
+        points: coords,
         closed: false,
         stroke,
         strokeWidth,
@@ -233,7 +266,7 @@ export function collectTextLabels(annotations: Annotation<any, any>[]): TextLabe
     }
     for (let j = 0; j < ann.textLabels.length; j++) {
       const label = ann.textLabels[j];
-      if (label.visible && label.opacity > 0 && label.text) {
+      if (label.visible && label.opacity > 0 && (label.text || label.orderPrefix)) {
         labels.push(label);
       }
     }

@@ -15,6 +15,11 @@ import type {
   TextLabelSpec,
 } from './types';
 
+const ZERO_OFFSET = { x: 0, y: 0 };
+const LABEL_LOD_DENSE_THRESHOLD = 200;
+const LABEL_LOD_MIN_SCREEN_PX = 20;
+const LABEL_COARSE_CULL_MARGIN = 256;
+
 function rgbaToCss(rgba: [number, number, number, number]): string {
   const r = Math.round(rgba[0] * 255);
   const g = Math.round(rgba[1] * 255);
@@ -123,18 +128,34 @@ export class Canvas2DBackend implements IRenderBackend {
     // 1. 背景色与底图
     this._renderBackground(ctx, frame.background, frame.width, frame.height);
 
-    // 2. 静态标注命令
+    const viewOffset = frame.viewOffset ?? ZERO_OFFSET;
+    const viewScale = frame.viewScale ?? 1;
+    const staticOrigin = (frame.staticCoordinateSpace ?? 'screen') === 'origin';
+    const staticOx = staticOrigin ? viewOffset.x : 0;
+    const staticOy = staticOrigin ? viewOffset.y : 0;
+    const staticScale = staticOrigin ? viewScale : 1;
+
+    // 2. 静态标注命令（支持 origin 坐标系变换与视口裁剪）
     for (let i = 0; i < frame.staticCommands.length; i++) {
-      this._renderCommand(ctx, frame.staticCommands[i]);
+      this._renderCommand(ctx, frame.staticCommands[i], staticOx, staticOy, staticScale, frame.width, frame.height);
     }
 
-    // 3. 草稿 / 绘制中草图 / 吸附点
+    // 3. 草稿 / 绘制中草图 / 吸附点（屏幕坐标）
     for (let i = 0; i < frame.overlayCommands.length; i++) {
-      this._renderCommand(ctx, frame.overlayCommands[i]);
+      this._renderCommand(ctx, frame.overlayCommands[i], 0, 0, 1, frame.width, frame.height);
     }
 
-    // 4. 只读标签与属性文本（基于 TextAtlas，零 DOM 回流）
-    this._renderTextLabels(ctx, frame.textLabels, frame.width, frame.height);
+    // 4. 只读标签与属性文本（基于 TextAtlas 序号拆分子图 + 视口/密度 LOD，零 DOM 回流）
+    this._renderTextLabels(
+      ctx,
+      frame.textLabels,
+      frame.width,
+      frame.height,
+      frame.dpr,
+      viewOffset,
+      viewScale,
+      frame.maxVisibleLabels ?? 500,
+    );
 
     // 5. 光标
     if (frame.customCursorRender) {
@@ -184,25 +205,49 @@ export class Canvas2DBackend implements IRenderBackend {
     ctx.restore();
   }
 
-  private _renderCommand(ctx: CanvasRenderingContext2D, cmd: DrawCommand) {
+  private _renderCommand(
+    ctx: CanvasRenderingContext2D,
+    cmd: DrawCommand,
+    ox: number,
+    oy: number,
+    scale: number,
+    viewWidth: number,
+    viewHeight: number,
+  ) {
     switch (cmd.kind) {
       case 'rect':
-        this._renderRect(ctx, cmd.item);
+        this._renderRect(ctx, cmd.item, ox, oy, scale, viewWidth, viewHeight);
         break;
       case 'point':
-        this._renderPoint(ctx, cmd.item);
+        this._renderPoint(ctx, cmd.item, ox, oy, scale, viewWidth, viewHeight);
         break;
       case 'polygonFill':
-        this._renderPolygonFill(ctx, cmd.item);
+        this._renderPolygonFill(ctx, cmd.item, ox, oy, scale);
         break;
       case 'polyline':
-        this._renderPolyline(ctx, cmd.item);
+        this._renderPolyline(ctx, cmd.item, ox, oy, scale);
         break;
     }
   }
 
-  private _renderRect(ctx: CanvasRenderingContext2D, item: RectRenderItem) {
+  private _renderRect(
+    ctx: CanvasRenderingContext2D,
+    item: RectRenderItem,
+    ox: number,
+    oy: number,
+    scale: number,
+    viewWidth: number,
+    viewHeight: number,
+  ) {
     if (item.opacity <= 0) {
+      return;
+    }
+    const sx = ox + item.x * scale;
+    const sy = oy + item.y * scale;
+    const sw = item.width * scale;
+    const sh = item.height * scale;
+    const pad = item.strokeWidth + 2;
+    if (sx + sw + pad < 0 || sy + sh + pad < 0 || sx - pad > viewWidth || sy - pad > viewHeight) {
       return;
     }
     ctx.save();
@@ -211,7 +256,7 @@ export class Canvas2DBackend implements IRenderBackend {
     ctx.fillStyle = rgbaToCss(item.fill);
     ctx.lineWidth = item.strokeWidth;
     ctx.beginPath();
-    ctx.rect(item.x, item.y, item.width, item.height);
+    ctx.rect(sx, sy, sw, sh);
     if (item.strokeWidth > 0 && item.stroke[3] > 0) {
       ctx.stroke();
     }
@@ -221,8 +266,22 @@ export class Canvas2DBackend implements IRenderBackend {
     ctx.restore();
   }
 
-  private _renderPoint(ctx: CanvasRenderingContext2D, item: PointRenderItem) {
+  private _renderPoint(
+    ctx: CanvasRenderingContext2D,
+    item: PointRenderItem,
+    ox: number,
+    oy: number,
+    scale: number,
+    viewWidth: number,
+    viewHeight: number,
+  ) {
     if (item.opacity <= 0) {
+      return;
+    }
+    const sx = ox + item.x * scale;
+    const sy = oy + item.y * scale;
+    const pad = item.radius + item.strokeWidth + 2;
+    if (sx + pad < 0 || sy + pad < 0 || sx - pad > viewWidth || sy - pad > viewHeight) {
       return;
     }
     ctx.save();
@@ -233,7 +292,7 @@ export class Canvas2DBackend implements IRenderBackend {
     ctx.fillStyle = rgbaToCss(item.fill);
     ctx.lineWidth = item.strokeWidth;
     ctx.beginPath();
-    ctx.arc(item.x, item.y, item.radius, 0, Math.PI * 2, false);
+    ctx.arc(sx, sy, item.radius, 0, Math.PI * 2, false);
     if (item.strokeWidth > 0 && item.stroke[3] > 0) {
       ctx.stroke();
     }
@@ -243,7 +302,13 @@ export class Canvas2DBackend implements IRenderBackend {
     ctx.restore();
   }
 
-  private _renderPolygonFill(ctx: CanvasRenderingContext2D, item: PolygonFillRenderItem) {
+  private _renderPolygonFill(
+    ctx: CanvasRenderingContext2D,
+    item: PolygonFillRenderItem,
+    ox: number,
+    oy: number,
+    scale: number,
+  ) {
     if (item.opacity <= 0 || item.fill[3] <= 0 || item.points.length < 3) {
       return;
     }
@@ -251,16 +316,22 @@ export class Canvas2DBackend implements IRenderBackend {
     ctx.globalAlpha = item.opacity;
     ctx.fillStyle = rgbaToCss(item.fill);
     ctx.beginPath();
-    ctx.moveTo(item.points[0].x, item.points[0].y);
+    ctx.moveTo(ox + item.points[0].x * scale, oy + item.points[0].y * scale);
     for (let i = 1; i < item.points.length; i++) {
-      ctx.lineTo(item.points[i].x, item.points[i].y);
+      ctx.lineTo(ox + item.points[i].x * scale, oy + item.points[i].y * scale);
     }
     ctx.closePath();
     ctx.fill();
     ctx.restore();
   }
 
-  private _renderPolyline(ctx: CanvasRenderingContext2D, item: PolylineRenderItem) {
+  private _renderPolyline(
+    ctx: CanvasRenderingContext2D,
+    item: PolylineRenderItem,
+    ox: number,
+    oy: number,
+    scale: number,
+  ) {
     if (item.opacity <= 0 || item.points.length < 2) {
       return;
     }
@@ -282,9 +353,9 @@ export class Canvas2DBackend implements IRenderBackend {
 
     if (item.strokeWidth > 0 && item.stroke[3] > 0) {
       ctx.beginPath();
-      ctx.moveTo(item.points[0].x, item.points[0].y);
+      ctx.moveTo(ox + item.points[0].x * scale, oy + item.points[0].y * scale);
       for (let i = 1; i < item.points.length; i++) {
-        ctx.lineTo(item.points[i].x, item.points[i].y);
+        ctx.lineTo(ox + item.points[i].x * scale, oy + item.points[i].y * scale);
       }
       if (item.closed) {
         ctx.closePath();
@@ -295,8 +366,10 @@ export class Canvas2DBackend implements IRenderBackend {
     if ((item.arrowType === 'single' || item.arrowType === 'double') && item.points.length >= 2) {
       const headLen = item.headLength ?? 15;
       const headAngle = item.headAngle ?? Math.PI / 6;
-      const pStart = item.points[0];
-      const pEnd = item.points[item.points.length - 1];
+      const p0 = item.points[0];
+      const pN = item.points[item.points.length - 1];
+      const pStart = { x: ox + p0.x * scale, y: oy + p0.y * scale };
+      const pEnd = { x: ox + pN.x * scale, y: oy + pN.y * scale };
 
       ctx.fillStyle = strokeCss;
       const drawArrow = (a: { x: number; y: number }, b: { x: number; y: number }) => {
@@ -326,15 +399,51 @@ export class Canvas2DBackend implements IRenderBackend {
     labels: TextLabelSpec[],
     viewWidth: number,
     viewHeight: number,
+    dpr: number,
+    viewOffset: { x: number; y: number },
+    viewScale: number,
+    maxVisibleLabels: number,
   ) {
+    const denseMode = labels.length > LABEL_LOD_DENSE_THRESHOLD;
+    let renderedNormal = 0;
+
     for (let i = 0; i < labels.length; i++) {
       const spec = labels[i];
-      if (!spec.visible || spec.opacity <= 0 || !spec.text) {
+      if (!spec.visible || spec.opacity <= 0 || (!spec.text && !spec.orderPrefix)) {
         continue;
       }
 
-      const entry = this._textAtlas.getOrCreate({
+      if (!spec.onTop && maxVisibleLabels > 0 && renderedNormal >= maxVisibleLabels) {
+        continue;
+      }
+
+      if (denseMode && !spec.onTop && spec.hostOriginSize) {
+        const sw = spec.hostOriginSize.width * viewScale;
+        const sh = spec.hostOriginSize.height * viewScale;
+        if (Math.max(sw, sh) < LABEL_LOD_MIN_SCREEN_PX) {
+          continue;
+        }
+      }
+
+      const ob = spec.bindShape?.originBBox;
+      if (ob) {
+        const sx0 = viewOffset.x + ob.minX * viewScale;
+        const sy0 = viewOffset.y + ob.minY * viewScale;
+        const sx1 = viewOffset.x + ob.maxX * viewScale;
+        const sy1 = viewOffset.y + ob.maxY * viewScale;
+        if (
+          sx1 + LABEL_COARSE_CULL_MARGIN < 0 ||
+          sy1 + LABEL_COARSE_CULL_MARGIN < 0 ||
+          sx0 - LABEL_COARSE_CULL_MARGIN > viewWidth ||
+          sy0 - LABEL_COARSE_CULL_MARGIN > viewHeight
+        ) {
+          continue;
+        }
+      }
+
+      const resolved = this._textAtlas.resolveLabelEntries({
         text: spec.text,
+        orderPrefix: spec.orderPrefix,
         backgroundColor: spec.backgroundColor,
         textColor: spec.textColor,
         fontSize: spec.fontSize,
@@ -344,56 +453,72 @@ export class Canvas2DBackend implements IRenderBackend {
         paddingY: spec.paddingY,
       });
 
-      if (!entry) {
+      if (!resolved) {
         continue;
       }
 
-      const page = this._textAtlas.getPage(entry.pageIndex);
-      if (!page) {
-        continue;
-      }
-
-      const pos = spec.getPosition(spec.bindShape, {
-        width: entry.logicalWidth,
-        height: entry.logicalHeight,
-      });
+      const { entries, totalWidth, height } = resolved;
+      const pos = spec.getScreenPosition
+        ? spec.getScreenPosition(spec.bindShape, { width: totalWidth, height }, viewOffset, viewScale)
+        : spec.getPosition(spec.bindShape, { width: totalWidth, height });
 
       // 视口剔除（考虑旋转余量）
-      const diag = Math.hypot(entry.logicalWidth, entry.logicalHeight);
+      const diag = Math.hypot(totalWidth, height);
       if (pos.x + diag < 0 || pos.y + diag < 0 || pos.x - diag > viewWidth || pos.y - diag > viewHeight) {
         continue;
+      }
+
+      if (!spec.onTop) {
+        renderedNormal += 1;
       }
 
       ctx.save();
       ctx.globalAlpha = spec.opacity;
       if (pos.rotate) {
-        const cx = pos.x + entry.logicalWidth / 2;
-        const cy = pos.y + entry.logicalHeight / 2;
+        const cx = pos.x + totalWidth / 2;
+        const cy = pos.y + height / 2;
         ctx.translate(cx, cy);
         ctx.rotate((pos.rotate * Math.PI) / 180);
-        ctx.drawImage(
-          page.canvas,
-          entry.atlasX,
-          entry.atlasY,
-          entry.atlasW,
-          entry.atlasH,
-          -entry.logicalWidth / 2,
-          -entry.logicalHeight / 2,
-          entry.logicalWidth,
-          entry.logicalHeight,
-        );
+        let localX = -totalWidth / 2;
+        for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+          const entry = entries[eIdx];
+          const page = this._textAtlas.getPage(entry.pageIndex);
+          if (page) {
+            ctx.drawImage(
+              page.canvas,
+              entry.atlasX,
+              entry.atlasY,
+              entry.atlasW,
+              entry.atlasH,
+              localX,
+              -entry.logicalHeight / 2,
+              entry.logicalWidth,
+              entry.logicalHeight,
+            );
+          }
+          localX += entry.logicalWidth;
+        }
       } else {
-        ctx.drawImage(
-          page.canvas,
-          entry.atlasX,
-          entry.atlasY,
-          entry.atlasW,
-          entry.atlasH,
-          Math.round(pos.x),
-          Math.round(pos.y),
-          entry.logicalWidth,
-          entry.logicalHeight,
-        );
+        let cursorX = Math.round(pos.x * dpr) / dpr;
+        const baseY = Math.round(pos.y * dpr) / dpr;
+        for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+          const entry = entries[eIdx];
+          const page = this._textAtlas.getPage(entry.pageIndex);
+          if (page) {
+            ctx.drawImage(
+              page.canvas,
+              entry.atlasX,
+              entry.atlasY,
+              entry.atlasW,
+              entry.atlasH,
+              cursorX,
+              baseY,
+              entry.logicalWidth,
+              entry.logicalHeight,
+            );
+          }
+          cursorX += entry.logicalWidth;
+        }
       }
       ctx.restore();
     }

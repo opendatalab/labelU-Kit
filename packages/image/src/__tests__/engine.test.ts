@@ -650,4 +650,190 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
       Object.defineProperty(window, 'devicePixelRatio', { value: originalDpr, configurable: true });
     }
   });
+
+  it('keeps origin-space RBush hit-testing exact after zoom/pan without rebuilding spatial index', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '框', value: 'car', color: '#ff0000' }] } as any,
+      point: { labels: [{ key: '点', value: 'kp', color: '#00ff00' }] } as any,
+      polygon: { labels: [{ key: '面', value: 'road', color: '#0000ff' }] } as any,
+    });
+
+    engine.loadData('rect', [{ id: 'r-hit', order: 1, x: 100, y: 100, width: 80, height: 60, label: 'car' }]);
+    engine.loadData('point', [{ id: 'pt-hit', order: 2, x: 300, y: 200, label: 'kp' }]);
+    engine.loadData('polygon', [
+      {
+        id: 'pg-hit',
+        order: 3,
+        type: 'line',
+        label: 'road',
+        points: [
+          { id: 'v1', x: 400, y: 100 },
+          { id: 'v2', x: 520, y: 100 },
+          { id: 'v3', x: 460, y: 220 },
+        ],
+      },
+    ]);
+
+    const axis = engine.context.axis!;
+    const rbush = engine.context.rbush!;
+
+    // 先触发一次查询确保初始 R-Tree 已 flush
+    expect(rbush.scanCanvasObject(axis.getScaledCoord({ x: 140, y: 130 })).some((i) => i.id === 'r-hit')).toBe(true);
+
+    const queueSpy = vi.spyOn(rbush, 'queueUpdate');
+
+    // 缩放至 2.5 倍并平移视图
+    engine.setScale(2.5);
+    const canvas = engine.renderer!.canvas;
+    const mkMouse = (type: string, x: number, y: number, button = 2) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 200, 2));
+    canvas.dispatchEvent(mkMouse('mousemove', 260, 240, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 260, 240, 2));
+
+    // 平移与缩放全程不应触发任何 R-Tree 更新入队
+    expect(queueSpy).not.toHaveBeenCalled();
+
+    // 变换后各图形屏幕坐标仍可精准命中
+    const hitRect = rbush.scanCanvasObject(axis.getScaledCoord({ x: 140, y: 130 }));
+    expect(hitRect.some((i) => i.id === 'r-hit')).toBe(true);
+    expect(
+      hitRect.find((i) => i.id === 'r-hit')?._group?.isShapesUnderCursor(axis.getScaledCoord({ x: 140, y: 130 })),
+    ).toBeTruthy();
+
+    const hitPoint = rbush.scanCanvasObject(axis.getScaledCoord({ x: 300, y: 200 }));
+    expect(hitPoint.some((i) => i.id === 'pt-hit')).toBe(true);
+
+    const hitPoly = rbush.scanCanvasObject(axis.getScaledCoord({ x: 460, y: 150 }));
+    expect(hitPoly.some((i) => i.id === 'pg-hit')).toBe(true);
+    expect(
+      hitPoly.find((i) => i.id === 'pg-hit')?._group?.isShapesUnderCursor(axis.getScaledCoord({ x: 460, y: 150 })),
+    ).toBeTruthy();
+
+    // 空白区域不命中任何图形
+    expect(rbush.scanCanvasObject(axis.getScaledCoord({ x: 10, y: 10 }))).toHaveLength(0);
+
+    engine.destroy();
+  });
+
+  it('reuses persistent static GPU VBOs on pan/zoom and cursor moves with ZERO static bufferData uploads', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 1200,
+      height: 800,
+      showOrder: false,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '车', value: 'car', color: '#ff0000' }] } as any,
+    });
+
+    const rects = Array.from({ length: 500 }, (_, i) => ({
+      id: `r-${i}`,
+      order: i + 1,
+      x: (i % 25) * 40,
+      y: Math.floor(i / 25) * 35,
+      width: 30,
+      height: 25,
+      label: 'car',
+    }));
+    engine.loadData('rect', rects);
+
+    const gl = mockGlInstances[0];
+    gl.bufferData.mockClear();
+
+    // 缩放只更新 Uniform，静态 VBO（STATIC_DRAW）上传次数必须为 0
+    engine.setScale(1.6);
+    const staticUploadsOnZoom = gl.bufferData.mock.calls.filter((call: any[]) => call[2] === gl.STATIC_DRAW);
+    expect(staticUploadsOnZoom).toHaveLength(0);
+
+    // 仅移动光标，静态 VBO 零重传，总上传字节极小（不包含 500 个静态框 28KB 数据）
+    gl.bufferData.mockClear();
+    engine.context.cursorManager?.moveCursor(320, 240);
+    engine.context.markDirty({ cursor: true });
+    engine.render();
+    const staticUploadsOnCursor = gl.bufferData.mock.calls.filter((call: any[]) => call[2] === gl.STATIC_DRAW);
+    expect(staticUploadsOnCursor).toHaveLength(0);
+    const maxSingleUploadBytes = gl.bufferData.mock.calls.reduce(
+      (max: number, call: any[]) => Math.max(max, call[1]?.byteLength ?? 0),
+      0,
+    );
+    // 500 个矩形 * 56 bytes = 28,000 bytes；未重传静态框时单次上传远小于 28KB
+    expect(maxSingleUploadBytes).toBeLessThan(28000);
+
+    engine.destroy();
+  });
+
+  it('splits order digits in TextAtlas so 2,000 ordered labels at dpr=2 stay under 150 entries with ZERO thrashing', () => {
+    const originalDpr = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+
+    try {
+      // 1. 单元测试 TextAtlas.resolveLabelEntries 序号拆分复用
+      const atlas = new TextAtlas({ pageSize: 2048, maxPages: 4, dpr: 2 });
+      const colors = ['#ff0000', '#00ff00', '#0000ff', '#ffaa00', '#aa00ff'];
+      atlas.beginFrame();
+      for (let i = 1; i <= 2000; i++) {
+        const idx = i % colors.length;
+        const resolved = atlas.resolveLabelEntries({
+          orderPrefix: `${i} `,
+          text: `类别${idx}`,
+          backgroundColor: colors[idx],
+          paddingX: 3,
+          paddingY: 1,
+        });
+        expect(resolved).not.toBeNull();
+        expect(resolved!.entries.length).toBeGreaterThanOrEqual(3); // 至少 1 位数字 + 空格 + 标签主体
+      }
+      expect(atlas.pages.length).toBe(1);
+      expect(atlas.entryCount).toBeLessThan(150);
+      atlas.destroy();
+
+      // 2. 端到端验证 Annotator 1,000 个带序号标注在 dpr=2 平移缩放时零纹理重传
+      const container = makeContainer();
+      const engine = new Annotator({
+        container,
+        width: 1200,
+        height: 800,
+        showOrder: true,
+        image: { url: '', rotate: 0 },
+        rect: {
+          labels: colors.map((color, idx) => ({ key: `类别${idx}`, value: `c${idx}`, color })),
+        } as any,
+      });
+
+      const rects = Array.from({ length: 1000 }, (_, i) => ({
+        id: `ord-${i}`,
+        order: i + 1,
+        x: (i % 40) * 28,
+        y: Math.floor(i / 40) * 28,
+        width: 24,
+        height: 24,
+        label: `c${i % colors.length}`,
+      }));
+      engine.loadData('rect', rects);
+
+      const gl = mockGlInstances[mockGlInstances.length - 1];
+      const texFullBefore = gl._calls.texImage2D ?? 0;
+      const texSubBefore = gl._calls.texSubImage2D ?? 0;
+
+      // 连续缩放渲染，所有数字与类别已全部命中图集缓存，零纹理上传
+      engine.setScale(1.2);
+      engine.setScale(1.5);
+      expect(gl._calls.texImage2D ?? 0).toBe(texFullBefore);
+      expect(gl._calls.texSubImage2D ?? 0).toBe(texSubBefore);
+
+      engine.destroy();
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', { value: originalDpr, configurable: true });
+    }
+  });
 });

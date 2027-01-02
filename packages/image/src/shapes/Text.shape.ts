@@ -1,4 +1,5 @@
 import cloneDeep from 'lodash.clonedeep';
+import type { BBox } from 'rbush';
 
 import { Shape } from './Shape';
 import type { AxisPoint } from './Point.shape';
@@ -68,28 +69,31 @@ export class ShapeText extends Shape<TextStyle> {
   private _offscreenCanvas: HTMLCanvasElement = document.createElement('canvas');
 
   constructor({ id, style, text, coordinate }: TextParams) {
-    super(id, coordinate);
+    super(id, coordinate, { deferInit: true });
     this.text = text;
     this.style = {
       ...this.style,
       ...style,
     };
     this._renderTexts();
+    this.update();
+  }
 
-    this.onCoordinateChange(() => {
-      const { dynamicCoordinate, style: latestStyle } = this;
-      const [{ x, y }] = dynamicCoordinate;
+  protected _computeScreenPadding(): number {
+    return Math.max(this.style.fontSize * this.text.length, this.style.fontSize);
+  }
 
-      const width = latestStyle.fontSize * text.length;
-      const height = latestStyle.fontSize;
+  public get bbox(): BBox {
+    const [{ x, y }] = this.dynamicCoordinate;
+    const width = this.style.fontSize * this.text.length;
+    const height = this.style.fontSize;
 
-      this.bbox = {
-        minX: x,
-        minY: y,
-        maxX: x + width,
-        maxY: y + height,
-      };
-    });
+    return {
+      minX: x,
+      minY: y,
+      maxX: x + width,
+      maxY: y + height,
+    };
   }
 
   /**

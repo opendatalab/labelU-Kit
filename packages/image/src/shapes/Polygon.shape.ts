@@ -16,6 +16,8 @@ export interface PolygonParams {
   id: string;
   coordinate: PolygonCoordinate;
   style?: PolygonStyle;
+  mutable?: boolean;
+  indexInRBush?: boolean;
 }
 
 /**
@@ -41,43 +43,18 @@ export class Polygon extends Shape<PolygonStyle> {
 
   public style: Required<PolygonStyle> = Polygon.DEFAULT_STYLE;
 
-  constructor({ id, coordinate, style }: PolygonParams) {
-    super(id, coordinate);
+  constructor({ id, coordinate, style, mutable, indexInRBush }: PolygonParams) {
+    super(id, coordinate, { mutable, indexInRBush, deferInit: true });
 
     if (style) {
       this.style = { ...this.style, ...style };
     }
 
-    this.onCoordinateChange(() => {
-      const { style: rendererStyle, dynamicCoordinate } = this;
-      let minX = Infinity,
-        minY = Infinity,
-        maxX = -Infinity,
-        maxY = -Infinity;
+    this.update();
+  }
 
-      for (let i = 0; i < dynamicCoordinate.length; i += 1) {
-        const { x, y } = dynamicCoordinate[i];
-
-        if (i === 0) {
-          minX = maxX = x;
-          minY = maxY = y;
-        } else {
-          minX = Math.min(minX, x);
-          minY = Math.min(minY, y);
-          maxX = Math.max(maxX, x);
-          maxY = Math.max(maxY, y);
-        }
-      }
-
-      const extra = (rendererStyle.strokeWidth ?? 0) + Polygon.DISTANCE_THRESHOLD;
-
-      this.bbox = {
-        minX: minX - extra,
-        minY: minY - extra,
-        maxX: maxX + extra,
-        maxY: maxY + extra,
-      };
-    });
+  protected _computeScreenPadding(): number {
+    return (this.style.strokeWidth ?? 0) + Polygon.DISTANCE_THRESHOLD;
   }
 
   public serialize() {
