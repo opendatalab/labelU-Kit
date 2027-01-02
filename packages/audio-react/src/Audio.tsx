@@ -133,6 +133,7 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
   ref,
 ) {
   const playerRef = useRef<WaveSurfer>(null);
+  const playerListenersCleanupRef = useRef<(() => void) | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const editTypeRef = useRef<AudioAnnotationType | undefined>(editingType);
@@ -349,9 +350,13 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
   }, [duration]);
 
   const handleOnLoad = useCallback(() => {
-    if (!playerRef.current) {
+    const player = playerRef.current;
+    if (!player) {
       return;
     }
+
+    playerListenersCleanupRef.current?.();
+
     const onPlay = () => {
       controllerRef.current?.play();
     };
@@ -365,15 +370,24 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
       annotatorRef.current?.updateTime(time);
     };
 
-    setDuration(playerRef.current.getDuration());
+    setDuration(player.getDuration());
 
-    playerRef.current.un('play', onPlay);
-    playerRef.current.un('pause', onPause);
-    playerRef.current.un('timeupdate', onTimeUpdate);
+    const unPlay = player.on('play', onPlay);
+    const unPause = player.on('pause', onPause);
+    const unTimeUpdate = player.on('timeupdate', onTimeUpdate);
 
-    playerRef.current.on('play', onPlay);
-    playerRef.current.on('pause', onPause);
-    playerRef.current.on('timeupdate', onTimeUpdate);
+    playerListenersCleanupRef.current = () => {
+      unPlay();
+      unPause();
+      unTimeUpdate();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      playerListenersCleanupRef.current?.();
+      playerListenersCleanupRef.current = null;
+    };
   }, []);
 
   const onPlayClick = useCallback(() => {
@@ -455,7 +469,8 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
 
   // 选中时间点后，更新在时间区间内的标注
   useEffect(() => {
-    if (!playerRef.current) {
+    const player = playerRef.current;
+    if (!player) {
       return;
     }
 
@@ -463,8 +478,11 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
       setCurrentAnnotationIds(time);
     };
 
-    playerRef.current.un('timeupdate', onTimeUpdate);
-    playerRef.current.on('timeupdate', onTimeUpdate);
+    const unsubscribe = player.on('timeupdate', onTimeUpdate);
+
+    return () => {
+      unsubscribe();
+    };
   }, [duration, setCurrentAnnotationIds]);
 
   // ================== 快捷键 ==================

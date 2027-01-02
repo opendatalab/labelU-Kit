@@ -42,16 +42,8 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
   ({ attributeConfig, active, onContextMenu, barWrapperRef, annotation, visible, isNew }, ref) => {
     const { type, attributes = {}, order } = annotation;
     const wrapperRef = useRef<HTMLDivElement | null>(null);
-    const {
-      duration,
-      getCurrentTime,
-      setCurrentTime,
-      onAnnotationChange,
-      showOrder,
-      attributeConfigMapping,
-      requestEdit,
-      disabled,
-    } = useMediaAnnotator();
+    const { duration, setCurrentTime, onAnnotationChange, showOrder, attributeConfigMapping, requestEdit, disabled } =
+      useMediaAnnotator();
     const [currentAnnotation, setCurrentAnnotation] = useState<MediaSegment>(annotation as MediaSegment);
     // @ts-ignore
     const { t } = useTranslation();
@@ -77,6 +69,7 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
       width: 0,
       direction: 'left',
     });
+    const draggedBoundaryRef = useRef<{ start: number; end: number } | null>(null);
 
     const color = attributeConfig.color;
     const currentAttributeMapping = useMemo(() => {
@@ -90,7 +83,7 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
 
     const attributeNodes = Object.keys(attributes).length > 0 && (
       <AttributeList>
-        属性：
+        {t('attribute')}:{' '}
         {Object.entries(attributes).map(([key, value]) => {
           return (
             <AttributeListItem key={key}>
@@ -150,62 +143,78 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
     const startPositionPercentage = start! / duration;
     const endPositionPercentage = end! / duration;
 
+    const canUpdateSegment = () => {
+      if (disabled) {
+        return false;
+      }
+
+      if (typeof requestEdit === 'function') {
+        return requestEdit('update', {
+          toolName: 'segment',
+          label: annotation.label,
+        });
+      }
+
+      return true;
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
-      if (!wrapperRef.current) {
+      if (!wrapperRef.current || !barWrapperRef.current) {
         return;
       }
 
       e.preventDefault();
       e.stopPropagation();
 
-      if (
-        disabled &&
-        !requestEdit?.('update', {
-          toolName: 'segment',
-          label: annotation.label,
-        })
-      ) {
+      if (!canUpdateSegment()) {
+        return;
+      }
+
+      const parentWidth = barWrapperRef.current.clientWidth;
+
+      if (!parentWidth) {
         return;
       }
 
       const diffX = e.clientX - startPositionRef.current.x;
 
       if (startPositionRef.current.direction === 'left') {
-        const newLeft = startPositionRef.current.left + diffX;
-
-        if (newLeft < 0 || newLeft > startPositionRef.current.left + startPositionRef.current.width) {
-          return;
-        }
+        const maxLeft = startPositionRef.current.left + startPositionRef.current.width;
+        const newLeft = Math.max(0, Math.min(maxLeft, startPositionRef.current.left + diffX));
+        const newWidth = maxLeft - newLeft;
 
         wrapperRef.current.style.left = `${newLeft}px`;
-        wrapperRef.current.style.width = `${startPositionRef.current.width - diffX}px`;
+        wrapperRef.current.style.width = `${newWidth}px`;
 
-        if (barWrapperRef.current) {
-          const currentTime = duration * (newLeft / barWrapperRef.current.clientWidth);
-          setCurrentTime(currentTime);
-          setCurrentAnnotation((pre) => ({
-            ...pre!,
-            start: currentTime,
-          }));
-        }
+        const nextStart = duration * (newLeft / parentWidth);
+        draggedBoundaryRef.current = {
+          start: nextStart,
+          end: draggedBoundaryRef.current?.end ?? (annotation as MediaSegment).end,
+        };
+        setCurrentTime(nextStart);
+        setCurrentAnnotation((pre) => ({
+          ...pre!,
+          start: nextStart,
+        }));
       } else {
-        const newRight = startPositionRef.current.left + startPositionRef.current.width + diffX;
+        const newRight = Math.max(
+          startPositionRef.current.left,
+          Math.min(parentWidth, startPositionRef.current.left + startPositionRef.current.width + diffX),
+        );
+        const newWidth = newRight - startPositionRef.current.left;
 
-        if (newRight < startPositionRef.current.left || newRight > wrapperRef.current.parentElement!.clientWidth) {
-          return;
-        }
+        wrapperRef.current.style.width = `${newWidth}px`;
 
-        wrapperRef.current.style.width = `${startPositionRef.current.width + diffX}px`;
-        wrapperRef.current.style.right = `${newRight}px`;
-
-        if (barWrapperRef.current) {
-          const currentTime = duration * (newRight / barWrapperRef.current.clientWidth);
-          setCurrentTime(currentTime);
-          setCurrentAnnotation((pre) => ({
-            ...pre!,
-            end: currentTime,
-          }));
-        }
+        const nextEnd = duration * (newRight / parentWidth);
+        draggedBoundaryRef.current = {
+          start: draggedBoundaryRef.current?.start ?? (annotation as MediaSegment).start,
+          end: nextEnd,
+        };
+        setCurrentTime(nextEnd);
+        setCurrentAnnotation((pre) => ({
+          ...pre!,
+          end: nextEnd,
+        }));
       }
     };
 
@@ -220,40 +229,28 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
         wrapperRef.current.style.right = '';
       }
 
-      if (
-        disabled ||
-        !requestEdit?.('update', {
-          toolName: 'segment',
-          label: annotation.label,
-        })
-      ) {
+      const committedBoundary = draggedBoundaryRef.current;
+      draggedBoundaryRef.current = null;
+
+      if (!canUpdateSegment() || !committedBoundary) {
         return;
       }
 
-      // const diffX = e.clientX - startPositionRef.current.x;
-
       if (startPositionRef.current.direction === 'left') {
         onAnnotationChange?.({
-          ...currentAnnotation,
-          start: getCurrentTime() ?? 0,
+          ...(annotation as MediaSegment),
+          start: committedBoundary.start,
         });
       } else {
         onAnnotationChange?.({
-          ...currentAnnotation,
-          end: getCurrentTime() ?? 0,
+          ...(annotation as MediaSegment),
+          end: committedBoundary.end,
         });
       }
     };
 
     const handleMouseDown = (_direction: 'left' | 'right') => (e: React.MouseEvent) => {
-      if (
-        !wrapperRef.current ||
-        disabled ||
-        !requestEdit?.('update', {
-          toolName: 'segment',
-          label: annotation.label,
-        })
-      ) {
+      if (!wrapperRef.current || !canUpdateSegment()) {
         return;
       }
 
@@ -261,9 +258,14 @@ export const AnnotationItem = forwardRef<HTMLDivElement | null, AttributeItemPro
       e.stopPropagation();
 
       const wrapperStyle = getComputedStyle(wrapperRef.current);
-      const time = _direction === 'left' ? currentAnnotation.start : currentAnnotation.end;
+      const seg = annotation as MediaSegment;
+      const time = _direction === 'left' ? seg.start : seg.end;
       setCurrentTime(time);
-      setCurrentAnnotation(annotation);
+      setCurrentAnnotation(seg);
+      draggedBoundaryRef.current = {
+        start: seg.start,
+        end: seg.end,
+      };
 
       startPositionRef.current = {
         x: e.clientX,

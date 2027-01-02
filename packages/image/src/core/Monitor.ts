@@ -89,33 +89,55 @@ export class Monitor {
     e.preventDefault();
   };
 
+  private _isEditableTarget(target: EventTarget | null) {
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+
+    const tagName = target.tagName.toLowerCase();
+    return ['input', 'textarea', 'select'].includes(tagName) || target.isContentEditable;
+  }
+
   private _handleKeyDown = (e: KeyboardEvent) => {
     // 输入类的元素不触发快捷键
-    if (['input', 'textarea'].includes((e.target as HTMLElement).tagName.toLowerCase())) {
+    if (this._isEditableTarget(e.target)) {
       return;
     }
 
-    if (e.key === ' ' || keyEventMapping[e.key as EventKeyName]) {
+    const isSpace = e.key === ' ';
+    const mappedEvent = isSpace ? EInternalEvent.Space : keyEventMapping[e.key as EventKeyName];
+
+    if (mappedEvent) {
       e.preventDefault();
       this._updateKeyStatus(e.key, true);
 
-      if (!config?.editable && e.key !== 'Space') {
+      if (!config?.editable && !isSpace) {
         return;
       }
 
-      eventEmitter.emit(keyEventMapping[e.key as EventKeyName], e);
+      eventEmitter.emit(mappedEvent, e);
+    }
+
+    if (!config?.editable && !isSpace) {
+      return;
     }
 
     eventEmitter.emit(EInternalEvent.KeyDown, e);
   };
 
   private _handleKeyUp = (e: KeyboardEvent) => {
-    if (e.key === ' ' || keyEventMapping[e.key as EventKeyName]) {
+    if (this._isEditableTarget(e.target)) {
+      return;
+    }
+
+    const isSpace = e.key === ' ';
+
+    if (isSpace || keyEventMapping[e.key as EventKeyName]) {
       e.preventDefault();
       this._updateKeyStatus(e.key, false);
     }
 
-    if (!config?.editable) {
+    if (!config?.editable && !isSpace) {
       return;
     }
 

@@ -6,7 +6,7 @@ import type { AudioAndVideoAnnotatorRef, AnnotatorProps } from '@labelu/audio-an
 
 function ForwardAnnotator({ samples, ...props }: AnnotatorProps, ref: React.Ref<AudioAndVideoAnnotatorRef>) {
   return (
-    <MediaAnnotatorWrapper samples={samples} ref={ref} {...props}>
+    <MediaAnnotatorWrapper mediaType="video" samples={samples} ref={ref} {...props}>
       {(annotatorProps) => <VideoAnnotator {...annotatorProps} className="labelu-video-wrapper" />}
     </MediaAnnotatorWrapper>
   );

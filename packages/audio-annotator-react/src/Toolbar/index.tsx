@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Toolbar, Tooltip, Kbd, HotkeyPanel } from '@labelu/components-react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import type { VideoAnnotationType } from '@labelu/interface';
@@ -11,7 +12,7 @@ import { useTool } from '@/context/tool.context';
 import { useAnnotationCtx } from '@/context/annotation.context';
 import { useHistoryCtx } from '@/context/history.context';
 
-import hotkeysConst from './hotkeys.const';
+import { getMediaHotkeys } from './hotkeys.const';
 
 const ToolbarWrapper = styled(Toolbar)`
   color: rgba(0, 0, 0, 0.6);
@@ -29,11 +30,13 @@ export const tooltipStyle = {
 } as React.CSSProperties;
 
 export function AnnotatorToolbar({ right }: IToolbarInEditorProps) {
-  const { onToolChange, currentTool, config, attributeModalOpen } = useTool();
+  const { onToolChange, currentTool, config, attributeModalOpen, mediaType } = useTool();
   const { onOrderVisibleChange, orderVisible, disabled } = useAnnotationCtx();
   const { redo, undo, pastRef, futureRef } = useHistoryCtx();
   // @ts-ignore
   const { t } = useTranslation();
+
+  const hotkeysItems = useMemo(() => getMediaHotkeys(t, mediaType), [t, mediaType]);
 
   const handleToolChange = (tool?: VideoAnnotationType) => () => {
     if (disabled) {
@@ -43,8 +46,16 @@ export function AnnotatorToolbar({ right }: IToolbarInEditorProps) {
     onToolChange(tool);
   };
 
-  useHotkeys('ctrl+z, meta+z', undo, [undo]);
-  useHotkeys('ctrl+shift+z, meta+shift+z', redo, [undo]);
+  useHotkeys('ctrl+z, meta+z', undo, { enabled: !disabled && !attributeModalOpen }, [
+    undo,
+    disabled,
+    attributeModalOpen,
+  ]);
+  useHotkeys('ctrl+shift+z, meta+shift+z', redo, { enabled: !disabled && !attributeModalOpen }, [
+    redo,
+    disabled,
+    attributeModalOpen,
+  ]);
   // 恢复指针
   useHotkeys(
     'c',
@@ -141,7 +152,7 @@ export function AnnotatorToolbar({ right }: IToolbarInEditorProps) {
         </>
       }
       extra={
-        <Tooltip overlayStyle={tooltipStyle} overlay={<HotkeyPanel items={hotkeysConst} />} placement="bottomLeft">
+        <Tooltip overlayStyle={tooltipStyle} overlay={<HotkeyPanel items={hotkeysItems} />} placement="bottomLeft">
           <Toolbar.Item>{t('hotkeys')}</Toolbar.Item>
         </Tooltip>
       }

@@ -8,6 +8,7 @@ import { tooltipStyle } from '@/Toolbar';
 import Slider from '@/Toolbar/Slider';
 import { PropertyWrapper, TitleWrapper } from '@/Toolbar/ToolStyle';
 import { useTool } from '@/context/tool.context';
+import { useAnnotationCtx } from '@/context/annotation.context';
 
 import { ReactComponent as SettingIcon } from './assets/setting.svg';
 import { ReactComponent as BrightnessIcon } from './assets/brightness.svg';
@@ -119,21 +120,26 @@ function Content() {
 
 export default function Footer() {
   const { engine } = useTool();
+  const { disabled } = useAnnotationCtx();
   // @ts-ignore
   const { t } = useTranslation();
 
   const handleRotate = useCallback(() => {
+    if (disabled || !engine) {
+      return;
+    }
     const lastRotate = engine?.backgroundRenderer?.rotate || 0;
     engine.rotate(lastRotate + 90);
-  }, [engine]);
+  }, [disabled, engine]);
 
   useHotkeys(
     'r',
     handleRotate,
     {
       preventDefault: true,
+      enabled: !disabled,
     },
-    [handleRotate],
+    [handleRotate, disabled],
   );
 
   return (

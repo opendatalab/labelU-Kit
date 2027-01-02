@@ -1,35 +1,42 @@
+import { useMemo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import clsx from 'clsx';
 import { ExportOutlined } from '@ant-design/icons';
-import { i18n } from '@labelu/i18n';
+import { useTranslation } from '@labelu/i18n';
 
 import { ReactComponent as Logo } from '@/assets/logo.svg';
 import LanguageSwitcher from '@/components/LangSwitcher';
-import { MENU } from '@/constant';
-
-const extraLinks = [
-  {
-    name: 'Github',
-    path: 'https://github.com/opendatalab/labelU-Kit',
-    icon: <ExportOutlined rev={undefined} />,
-  },
-  {
-    name: 'LabelU',
-    path: i18n.language.startsWith('en')
-      ? 'https://opendatalab.github.io/labelU/en/index'
-      : 'https://opendatalab.github.io/labelU/',
-    icon: <ExportOutlined rev={undefined} />,
-  },
-  {
-    name: 'OpenDataLab',
-    path: 'https://opendatalab.com/',
-    icon: <ExportOutlined rev={undefined} />,
-  },
-];
+import { getMenu } from '@/constant';
 
 export default ({ children }: React.PropsWithChildren) => {
   const isIframe = window.self !== window.top;
   const location = useLocation();
+  const { t, i18n } = useTranslation();
+
+  const menuItems = useMemo(() => getMenu(t), [t]);
+
+  const extraLinks = useMemo(
+    () => [
+      {
+        name: 'Github',
+        path: 'https://github.com/opendatalab/labelU-Kit',
+        icon: <ExportOutlined rev={undefined} />,
+      },
+      {
+        name: 'LabelU',
+        path: i18n.language.startsWith('en')
+          ? 'https://opendatalab.github.io/labelU/en/index'
+          : 'https://opendatalab.github.io/labelU/',
+        icon: <ExportOutlined rev={undefined} />,
+      },
+      {
+        name: 'OpenDataLab',
+        path: 'https://opendatalab.com/',
+        icon: <ExportOutlined rev={undefined} />,
+      },
+    ],
+    [i18n.language],
+  );
 
   return (
     <div className="flex flex-col min-h-screen">
@@ -41,7 +48,7 @@ export default ({ children }: React.PropsWithChildren) => {
             </Link>
           )}
           <div className="flex gap-4">
-            {MENU.map((menu) => {
+            {menuItems.map((menu) => {
               return (
                 <Link
                   key={menu.path}

@@ -782,11 +782,15 @@ function ForwardAnnotator(
   useHotkeys(
     'ArrowUp',
     () => {
+      if (sortedImageAnnotations.length === 0) {
+        return;
+      }
       selectedIndexRef.current = Math.max(selectedIndexRef.current - 1, 0);
-      engine?.selectAnnotation(
-        sortedImageAnnotations[selectedIndexRef.current].tool,
-        sortedImageAnnotations[selectedIndexRef.current].id,
-      );
+      const target = sortedImageAnnotations[selectedIndexRef.current];
+      if (!target) {
+        return;
+      }
+      engine?.selectAnnotation(target.tool, target.id);
     },
     {
       keyup: true,
@@ -800,11 +804,15 @@ function ForwardAnnotator(
   useHotkeys(
     'ArrowDown',
     () => {
+      if (sortedImageAnnotations.length === 0) {
+        return;
+      }
       selectedIndexRef.current = Math.min(selectedIndexRef.current + 1, sortedImageAnnotations.length - 1);
-      engine?.selectAnnotation(
-        sortedImageAnnotations[selectedIndexRef.current].tool,
-        sortedImageAnnotations[selectedIndexRef.current].id,
-      );
+      const target = sortedImageAnnotations[selectedIndexRef.current];
+      if (!target) {
+        return;
+      }
+      engine?.selectAnnotation(target.tool, target.id);
     },
     {
       keyup: true,

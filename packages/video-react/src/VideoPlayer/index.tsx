@@ -11,9 +11,38 @@ import React, {
 import styled from 'styled-components';
 import type { PlayerControllerRef } from '@labelu/components-react';
 import { PlayerController, VIDEO_PLAYBACK_RATE_SPEED } from '@labelu/components-react';
+import { i18n } from '@labelu/i18n';
 
 import './video-js.css';
 import invalidVideoIcon from './icons/video-error.svg';
+
+const VIDEO_RATE_STORAGE_KEY = 'labelu:video-rate';
+
+function inferVideoMimeType(url?: string): string {
+  if (!url) {
+    return 'video/mp4';
+  }
+
+  const pathname = url.split(/[?#]/)[0].toLowerCase();
+
+  if (pathname.endsWith('.webm')) {
+    return 'video/webm';
+  }
+  if (pathname.endsWith('.ogg') || pathname.endsWith('.ogv')) {
+    return 'video/ogg';
+  }
+  if (pathname.endsWith('.mov')) {
+    return 'video/quicktime';
+  }
+  if (pathname.endsWith('.m3u8')) {
+    return 'application/x-mpegURL';
+  }
+  if (pathname.endsWith('.mpd')) {
+    return 'application/dash+xml';
+  }
+
+  return 'video/mp4';
+}
 
 /** 视频不支持的样式 */
 const notSupportedErrorContent = () => {
@@ -21,7 +50,7 @@ const notSupportedErrorContent = () => {
   errorImage.src = invalidVideoIcon;
 
   const description = document.createElement('div');
-  description.innerText = '暂不支持此编码的视频数据';
+  description.innerText = i18n.t('videoNotSupported');
 
   const container = document.createElement('div');
   container.className = 'videojs-error-notSupported';
@@ -41,7 +70,7 @@ const defaultOptions = {
 };
 
 const videoPlayerClassName = 'video-player';
-const cachedRate = localStorage.getItem('labelu:video-rate') ?? '1';
+const cachedRate = localStorage.getItem(VIDEO_RATE_STORAGE_KEY) ?? '1';
 
 const StyledVideoPlayer = styled.div.attrs((props) => ({
   ...props,
@@ -113,14 +142,14 @@ export const VideoPlayer = memo(
       const playerRef = useRef<any>(null);
       const wrapperRef = useRef<HTMLDivElement>(null);
       const controllerRef = useRef<PlayerControllerRef>(null);
-      const [playing, setPlaying] = useState<boolean>(false);
+      const [, setPlaying] = useState<boolean>(false);
       const [duration, setDuration] = useState<number>(0);
       const videoRef = useRef<any>(undefined); // 记录slider拖动前是否正在播放
       const [parentHeight, setParentHeight] = useState<number>(0);
       // rate 缓存在浏览器
       const [rate, setRate] = useState(Number(cachedRate));
       const handleRateChange = useCallback((value: number) => {
-        localStorage.setItem('labelu:rate', value.toString());
+        localStorage.setItem(VIDEO_RATE_STORAGE_KEY, value.toString());
         setRate(value);
         playerRef.current?.playbackRate(value);
       }, []);
@@ -201,13 +230,18 @@ export const VideoPlayer = memo(
           return;
         }
         import('video.js').then((m) => {
+          const mimeType = inferVideoMimeType(src);
           if (playerRef.current) {
-            playerRef.current.src([
-              {
-                src,
-                type: 'video/mp4',
-              },
-            ]);
+            playerRef.current.src(
+              src
+                ? [
+                    {
+                      src,
+                      type: mimeType,
+                    },
+                  ]
+                : [],
+            );
           } else {
             playerRef.current = m.default(
               videoRef.current,
@@ -217,7 +251,7 @@ export const VideoPlayer = memo(
                   ? [
                       {
                         src,
-                        type: 'video/mp4',
+                        type: mimeType,
                       },
                     ]
                   : [],
@@ -278,9 +312,9 @@ export const VideoPlayer = memo(
             playerRef.current.pause();
           }
 
-          setPlaying(!playing);
+          setPlaying((prev) => (typeof isPlay === 'boolean' ? isPlay : !prev));
         },
-        [onStatusChange, playing, rate],
+        [onStatusChange, rate],
       );
 
       const handleMetaDataOnLoad = useCallback(() => {
@@ -298,9 +332,6 @@ export const VideoPlayer = memo(
         },
         [onPlaying],
       );
-
-      console.log(playerRef.current);
-      console.log(playerRef.current?.playbackRates);
 
       return (
         // @ts-ignore
