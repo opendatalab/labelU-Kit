@@ -1,73 +1,22 @@
-import { Annotator } from '@labelu/audio-annotator-react';
-import type { AudioAndVideoAnnotatorRef } from '@labelu/audio-annotator-react';
-import CodeMirror from '@uiw/react-codemirror';
-import { json } from '@codemirror/lang-json';
-import type { TabsProps } from 'antd';
-import { Button, Drawer, Form, Modal, Tabs } from 'antd';
-import { useCallback, useMemo, useRef, useState } from 'react';
 import { CodeOutlined, SettingOutlined } from '@ant-design/icons';
+import { Annotator } from '@labelu/audio-annotator-react';
+import type { AnnotatorProps, AudioAndVideoAnnotatorRef } from '@labelu/audio-annotator-react';
+import type { TabsProps } from 'antd';
+import { Button, Drawer, Form, Tabs } from 'antd';
 import message from 'antd/es/message';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@labelu/i18n';
 
 import FancyForm from '@/components/FancyForm';
+import PlaygroundBar from '@/components/PlaygroundBar';
+import ResultModal from '@/components/ResultModal';
 import getAudioSegmentTemplate from '@/constant/templates/audioSegment.template';
 import getAudioFrameTemplate from '@/constant/templates/audioFrame.template';
+import getTagTemplate from '@/constant/templates/tag.template';
+import getTextTemplate from '@/constant/templates/text.template';
+import { getAudioExamplePreAnnotation, getAudioPresets } from '@/constant/presets/audio.presets';
 
-const defaultConfig = {
-  segment: [
-    {
-      color: '#e600ff',
-      key: '老人说话',
-      value: 'the_old_man_is_talking',
-    },
-  ],
-  frame: [
-    {
-      color: '#40ff00',
-      key: '妈妈开始生气',
-      value: 'mom_is_getting_upset',
-    },
-  ],
-};
-
-const defaultSamples = [
-  {
-    id: 'audio-segment',
-    url: import.meta.env.BASE_URL + 'audio-segment.mp3',
-    name: 'audio-segment',
-    data: {
-      segment: [
-        { id: '1', start: 5.496299, end: 8.477484, label: 'the_old_man_is_talking', type: 'segment', order: 1 },
-        {
-          id: '4rsakqmt9zt',
-          type: 'segment',
-          start: 9.952124,
-          end: 19.653833,
-          order: 2,
-          label: 'the_old_man_is_talking',
-        },
-        {
-          id: 'go8t24wjfbe',
-          type: 'segment',
-          start: 27.304808,
-          end: 36.858098,
-          order: 3,
-          label: 'the_old_man_is_talking',
-        },
-      ],
-    },
-  },
-  {
-    id: 'audio-frame',
-    url: import.meta.env.BASE_URL + 'audio-frame.m4a',
-    name: 'audio-frame',
-    data: {
-      frame: [{ id: 'wo2tiebj64e', type: 'frame', time: 5.2, label: 'mom_is_getting_upset', order: 3 }],
-    },
-  },
-];
-
-function audioConfigToFormValues(cfg: typeof defaultConfig) {
+function audioConfigToFormValues(cfg: NonNullable<AnnotatorProps['config']>) {
   return {
     tools: {
       segment: {
@@ -82,32 +31,145 @@ function audioConfigToFormValues(cfg: typeof defaultConfig) {
           attributes: cfg.frame ?? [],
         },
       },
+      tag: {
+        tool: 'tagTool',
+        config: {
+          textConfigurable: false,
+          attributes: cfg.tag ?? [],
+        },
+      },
+      text: {
+        tool: 'textTool',
+        config: {
+          textConfigurable: false,
+          attributes: cfg.text ?? [],
+        },
+      },
     },
   };
 }
 
-function formValuesToAudioConfig(values: any, prev: typeof defaultConfig) {
+function formValuesToAudioConfig(
+  values: any,
+  prev: NonNullable<AnnotatorProps['config']>,
+): NonNullable<AnnotatorProps['config']> {
+  const tagAttributes = values?.tools?.tag?.config?.attributes ?? prev.tag;
+  const textAttributes = values?.tools?.text?.config?.attributes ?? prev.text;
+
   return {
     segment: values?.tools?.segment?.config?.attributes ?? prev.segment ?? [],
     frame: values?.tools?.frame?.config?.attributes ?? prev.frame ?? [],
+    tag: Array.isArray(tagAttributes) && tagAttributes.length > 0 ? tagAttributes : undefined,
+    text: Array.isArray(textAttributes) && textAttributes.length > 0 ? textAttributes : undefined,
   };
 }
 
 export default function AudioPage() {
   const annotatorRef = useRef<AudioAndVideoAnnotatorRef>(null);
+  const objectUrlsRef = useRef<string[]>([]);
   const [editingType] = useState<any>('segment');
   const { t } = useTranslation();
+  const [form] = Form.useForm();
+
+  const presets = useMemo(() => getAudioPresets(t), [t]);
+  const [activePresetId, setActivePresetId] = useState<string>('multi-speaker-asr');
+  const [customConfig, setCustomConfig] = useState<NonNullable<AnnotatorProps['config']> | null>(null);
+  const [localSamples, setLocalSamples] = useState<AnnotatorProps['samples']>([]);
+  const [editingSample, setEditingSample] = useState<AnnotatorProps['editingSample']>(undefined);
+  const [customPreAnnotations, setCustomPreAnnotations] = useState<
+    AnnotatorProps['preAnnotations'] | null | undefined
+  >(undefined);
+  const [annotatorRevision, setAnnotatorRevision] = useState(0);
 
   const [configOpen, setConfigOpen] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
-  const [config, setConfig] = useState(defaultConfig);
-  const [form] = Form.useForm();
-  const [result, setResult] = useState<any>({});
+  const [result, setResult] = useState<Record<string, any>>({});
+
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const activePreset = useMemo(
+    () => presets.find((item) => item.id === activePresetId) ?? presets[0],
+    [presets, activePresetId],
+  );
+
+  const effectiveConfig = useMemo(
+    () => customConfig ?? activePreset.config,
+    [customConfig, activePreset.config],
+  );
+
+  const allSamples = useMemo(
+    () => [...localSamples, ...activePreset.samples],
+    [localSamples, activePreset.samples],
+  );
+
+  const currentEditingSample = useMemo(
+    () => editingSample ?? activePreset.samples[0],
+    [editingSample, activePreset.samples],
+  );
+
+  const activePreAnnotations = useMemo(() => {
+    if (customPreAnnotations === null) {
+      return undefined;
+    }
+    if (customPreAnnotations !== undefined) {
+      return customPreAnnotations;
+    }
+    return activePreset.preAnnotations;
+  }, [customPreAnnotations, activePreset.preAnnotations]);
+
+  const activePreAnnotationLabels = useMemo(() => {
+    if (!activePreAnnotations) {
+      return undefined;
+    }
+    return activePreset.preAnnotationLabels ?? effectiveConfig;
+  }, [activePreAnnotations, activePreset.preAnnotationLabels, effectiveConfig]);
+
+  const handlePresetChange = useCallback((presetId: string) => {
+    setActivePresetId(presetId);
+    setCustomConfig(null);
+    setEditingSample(undefined);
+    setCustomPreAnnotations(undefined);
+    setAnnotatorRevision((rev) => rev + 1);
+  }, []);
+
+  const handleLocalFile = useCallback((file: File) => {
+    const objectUrl = URL.createObjectURL(file);
+    objectUrlsRef.current.push(objectUrl);
+    const sample = {
+      id: `local-audio-${Date.now()}`,
+      name: file.name,
+      url: objectUrl,
+      data: {},
+    };
+    setLocalSamples((prev) => [sample, ...prev]);
+    setEditingSample(sample);
+    setCustomPreAnnotations(null);
+  }, []);
+
+  const handleApplyPreAnnotation = useCallback((parsed: Record<string, any>) => {
+    const current = annotatorRef.current?.getSample();
+    if (current) {
+      setEditingSample({ ...current, data: {} });
+    }
+    setCustomPreAnnotations(parsed as AnnotatorProps['preAnnotations']);
+    setAnnotatorRevision((rev) => rev + 1);
+  }, []);
+
+  const handleClearPreAnnotations = useCallback(() => {
+    setCustomPreAnnotations(null);
+    setAnnotatorRevision((rev) => rev + 1);
+    message.info(t('playground.preAnnotationCleared'));
+  }, [t]);
 
   const showDrawer = useCallback(() => {
-    form.setFieldsValue(audioConfigToFormValues(config));
+    form.setFieldsValue(audioConfigToFormValues(effectiveConfig));
     setConfigOpen(true);
-  }, [config, form]);
+  }, [effectiveConfig, form]);
 
   const items: TabsProps['items'] = useMemo(
     () => [
@@ -123,17 +185,27 @@ export default function AudioPage() {
         forceRender: true,
         children: <FancyForm template={getAudioFrameTemplate(t)} name={['tools', 'frame']} />,
       },
+      {
+        key: 'tag',
+        label: t('tag'),
+        forceRender: true,
+        children: <FancyForm template={getTagTemplate(t)} name={['tools', 'tag']} />,
+      },
+      {
+        key: 'text',
+        label: t('textDescription'),
+        forceRender: true,
+        children: <FancyForm template={getTextTemplate(t)} name={['tools', 'text']} />,
+      },
     ],
     [t],
   );
 
   const showResult = useCallback(() => {
     const annotations = annotatorRef.current?.getAnnotations();
-
     setResult(() => ({
       ...annotations,
     }));
-
     setResultOpen(true);
   }, []);
 
@@ -145,14 +217,7 @@ export default function AudioPage() {
   };
 
   const onFinish = (values: any) => {
-    setConfig((prev) => formValuesToAudioConfig(values, prev));
-  };
-
-  const onOk = () => {
-    setResultOpen(false);
-    // 复制到剪切板
-    navigator.clipboard.writeText(JSON.stringify(result, null, 2));
-    message.success(t('copied'));
+    setCustomConfig(formValuesToAudioConfig(values, effectiveConfig));
   };
 
   const toolbarRight = useMemo(() => {
@@ -166,34 +231,60 @@ export default function AudioPage() {
     );
   }, [t, showDrawer, showResult]);
 
-  const initialValues = useMemo(() => audioConfigToFormValues(defaultConfig), []);
+  const initialValues = useMemo(() => audioConfigToFormValues(effectiveConfig), [effectiveConfig]);
+  const examplePreAnnotation = useMemo(() => getAudioExamplePreAnnotation(), []);
+  const presetOptions = useMemo(
+    () => presets.map(({ id, label, description }) => ({ id, label, description })),
+    [presets],
+  );
 
   return (
     <>
+      <PlaygroundBar
+        presets={presetOptions}
+        activePresetId={activePreset.id}
+        onPresetChange={handlePresetChange}
+        accept="audio/*"
+        mediaKind="audio"
+        onLocalFile={handleLocalFile}
+        shortcutHint={t('playground.hint.audio')}
+        hasPreAnnotations={Boolean(activePreAnnotations && Object.keys(activePreAnnotations).length > 0)}
+        onClearPreAnnotations={handleClearPreAnnotations}
+      />
       <Annotator
+        key={`${activePreset.id}-${annotatorRevision}`}
         toolbarRight={toolbarRight}
         primaryColor={'#1890ff'}
-        samples={defaultSamples}
-        offsetTop={156}
+        samples={allSamples}
+        editingSample={currentEditingSample}
+        offsetTop={196}
         ref={annotatorRef}
         type={editingType}
-        config={config}
+        config={effectiveConfig}
+        preAnnotations={activePreAnnotations}
+        preAnnotationLabels={activePreAnnotationLabels}
       />
-      <Drawer width={480} title={t('annotationConfig')} onClose={onClose} open={configOpen}>
-        <Form form={form} layout="vertical" onFinish={onFinish} initialValues={initialValues}>
+      <Drawer width={500} title={t('annotationConfig')} onClose={onClose} open={configOpen}>
+        <Form
+          key={activePreset.id}
+          form={form}
+          layout="vertical"
+          onFinish={onFinish}
+          initialValues={initialValues}
+        >
           <Tabs items={items} />
         </Form>
       </Drawer>
-      <Modal
-        title={t('annotationResult')}
+      <ResultModal
         open={resultOpen}
-        onOk={onOk}
-        width={800}
-        okText={t('copy')}
-        onCancel={() => setResultOpen(false)}
-      >
-        <CodeMirror value={JSON.stringify(result, null, 2)} extensions={[json()]} readOnly editable={false} />
-      </Modal>
+        onClose={() => setResultOpen(false)}
+        result={result}
+        sampleName={annotatorRef.current?.getSample()?.name || currentEditingSample?.name}
+        examplePreAnnotation={examplePreAnnotation}
+        hasPreAnnotations={Boolean(activePreAnnotations && Object.keys(activePreAnnotations).length > 0)}
+        onApplyPreAnnotation={handleApplyPreAnnotation}
+        onClearPreAnnotation={handleClearPreAnnotations}
+      />
     </>
   );
 }

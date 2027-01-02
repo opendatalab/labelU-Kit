@@ -1,5 +1,5 @@
 import { Button, Dropdown } from 'antd';
-import { useTranslation } from '@labelu/i18n';
+import { changeLanguage, useTranslation } from '@labelu/i18n';
 import { useMemo } from 'react';
 import Icon from '@ant-design/icons';
 
@@ -30,8 +30,7 @@ export default function LanguageSwitcher() {
   }, [lang]);
 
   const changeLocale = (e: any) => {
-    i18n.changeLanguage(e.key);
-    window.location.reload();
+    changeLanguage(e.key);
   };
 
   return (
@@ -39,7 +38,7 @@ export default function LanguageSwitcher() {
       menu={{
         items: langOptions,
         onClick: changeLocale,
-        defaultSelectedKeys: [lang],
+        selectedKeys: [lang],
       }}
     >
       <Button icon={<Icon component={I18nSvg} />} type="link" style={{ color: 'rgba(0, 0, 0, 0.85)' }}>
