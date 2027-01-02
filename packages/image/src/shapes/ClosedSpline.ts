@@ -1,17 +1,29 @@
 import Color from 'color';
 import cloneDeep from 'lodash.clonedeep';
+import type { BBox } from 'rbush';
 
 import { Shape } from './Shape';
 import type { AxisPoint } from './Point.shape';
 import { getFallbackAxisInstance } from '../core/EngineContext';
 import type { PolygonParams, PolygonStyle } from './Polygon.shape';
 import { DEFAULT_LABEL_COLOR } from '../constant';
+import {
+  computeClosedSplineBBox,
+  getMinDistanceToPolyline,
+  isPointInPolygonNonZero,
+  tessellateClosedSpline,
+} from '../renderer/geometry.util';
 
 export interface ClosedSplineParams extends PolygonParams {
   controlPoints: AxisPoint[];
 }
 
 export class ClosedSpline extends Shape<PolygonStyle> {
+  /**
+   * 闭合曲线边界命中屏幕像素容差（兼顾细长闭合曲线易点中）
+   */
+  static DISTANCE_THRESHOLD = 4 as const;
+
   static DEFAULT_STYLE: Required<PolygonStyle> = {
     stroke: DEFAULT_LABEL_COLOR,
     strokeWidth: 2,
@@ -34,6 +46,12 @@ export class ClosedSpline extends Shape<PolygonStyle> {
 
   private _cachedCtrlGeomVersion = -1;
 
+  private _cachedContour: AxisPoint[] = [];
+
+  private _cachedContourAxisVersion = -1;
+
+  private _cachedContourGeomVersion = -1;
+
   public style: Required<PolygonStyle> = ClosedSpline.DEFAULT_STYLE;
 
   constructor({ id, controlPoints, coordinate, style, mutable, indexInRBush }: ClosedSplineParams) {
@@ -50,8 +68,41 @@ export class ClosedSpline extends Shape<PolygonStyle> {
     this.update();
   }
 
+  private _getStrokeHitTolerance(): number {
+    return Math.max(4, (this.style.strokeWidth ?? 2) / 2 + ClosedSpline.DISTANCE_THRESHOLD);
+  }
+
+  protected _computeOriginBBox(): BBox {
+    const raw = this._rawCoordinate;
+    const ctrl = this._rawControlPoints;
+    if (!raw || raw.length < 2 || !ctrl || ctrl.length < 2) {
+      return super._computeOriginBBox();
+    }
+
+    return computeClosedSplineBBox(raw, ctrl);
+  }
+
   protected _computeScreenPadding(): number {
-    return (this.style.strokeWidth ?? 0) + 4;
+    return this._getStrokeHitTolerance();
+  }
+
+  private _getDynamicContour(): AxisPoint[] {
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
+    const axisVer = currentAxis ? currentAxis.transformVersion : 0;
+
+    if (this._cachedContourAxisVersion !== axisVer || this._cachedContourGeomVersion !== this._geomVersion) {
+      const coords = this.dynamicCoordinate;
+      const ctrls = this.dynamicControlPoints;
+      if (coords.length >= 2 && ctrls.length >= 2) {
+        this._cachedContour = tessellateClosedSpline(coords, ctrls, 0.75);
+      } else {
+        this._cachedContour = coords;
+      }
+      this._cachedContourAxisVersion = axisVer;
+      this._cachedContourGeomVersion = this._geomVersion;
+    }
+
+    return this._cachedContour;
   }
 
   public serialize() {
@@ -123,16 +174,27 @@ export class ClosedSpline extends Shape<PolygonStyle> {
   }
 
   /**
-   * TODO：曲线是否在鼠标指针下
+   * 闭合曲线是否在鼠标指针下：精确贝塞尔包围盒粗排 + 非零环绕面内判定 + 描边容差判定
    *
    * @param mouseCoord 鼠标坐标
    */
-  public isUnderCursor(_mouseCoord: AxisPoint) {
+  public isUnderCursor(mouseCoord: AxisPoint) {
     const { bbox } = this;
 
-    return (
-      bbox.maxX > _mouseCoord.x && bbox.minX < _mouseCoord.x && bbox.maxY > _mouseCoord.y && bbox.minY < _mouseCoord.y
-    );
+    if (mouseCoord.x < bbox.minX || mouseCoord.x > bbox.maxX || mouseCoord.y < bbox.minY || mouseCoord.y > bbox.maxY) {
+      return false;
+    }
+
+    const contour = this._getDynamicContour();
+    if (contour.length < 2) {
+      return false;
+    }
+
+    if (contour.length >= 3 && isPointInPolygonNonZero(mouseCoord, contour)) {
+      return true;
+    }
+
+    return getMinDistanceToPolyline(mouseCoord, contour, true) <= this._getStrokeHitTolerance();
   }
 
   /**

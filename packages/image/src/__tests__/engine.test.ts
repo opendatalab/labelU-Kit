@@ -1520,4 +1520,123 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
 
     engine.destroy();
   });
+
+  it('uses exact Bezier bounding box and curve/contour hit-testing for Spline and ClosedSpline selection', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      image: { url: '', rotate: 0 },
+      line: { labels: [{ key: '曲线', value: 'l', color: '#0000ff' }], lineType: 'spline', outOfImage: true } as any,
+      polygon: {
+        labels: [{ key: '闭合曲线', value: 'pg', color: '#ffaa00' }],
+        lineType: 'spline',
+        outOfImage: true,
+      } as any,
+    });
+
+    // 1. 开放拱形曲线：锚点都在 y=200 (100,200) -> (300,200)，但控制点把弧线大幅向上拉到 y=125（完全超出锚点矩形！）
+    engine.loadData('line', [
+      {
+        id: 'arch-spline',
+        order: 1,
+        type: 'spline',
+        label: 'l',
+        points: [
+          { id: 'a1', x: 100, y: 200 },
+          { id: 'a2', x: 300, y: 200 },
+        ],
+        controlPoints: [
+          { x: 100, y: 100 },
+          { x: 300, y: 100 },
+        ],
+      },
+    ]);
+
+    // 2. C 形凹闭合曲线：上弧鼓出锚点、右侧大幅内凹，用于同时验证鼓出区可点中 & 凹口空白不误中
+    engine.loadData('polygon', [
+      {
+        id: 'c-closed-spline',
+        order: 2,
+        type: 'spline',
+        label: 'pg',
+        points: [
+          { id: 'c1', x: 450, y: 150 },
+          { id: 'c2', x: 650, y: 150 },
+          { id: 'c3', x: 650, y: 350 },
+          { id: 'c4', x: 450, y: 350 },
+        ],
+        controlPoints: [
+          // c1->c2 上弧向上鼓出到 y ≈ 75
+          { x: 450, y: 50 },
+          { x: 650, y: 50 },
+          // c2->c3 右边大幅向左凹进到 x ≈ 500，使 (630, 250) 位于凹口外部空白
+          { x: 450, y: 150 },
+          { x: 450, y: 350 },
+          // c3->c4 底边直线
+          { x: 650, y: 350 },
+          { x: 450, y: 350 },
+          // c4->c1 左边直线
+          { x: 450, y: 350 },
+          { x: 450, y: 150 },
+        ],
+      },
+    ]);
+
+    const canvas = engine.renderer!.canvas;
+    const mkMouse = (type: string, x: number, y: number, button = 0) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+
+    // --- 验证开放曲线 Spline ---
+    // 拱顶中点 B(0.5) = (200, 125) 超出锚点 y=200，必须精确命中并可右键选中！
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 125, 0));
+    expect(engine.context.monitor!.hoveredGroup?.id).toBe('arch-spline');
+
+    // 拱下方空心区域 (200, 185) 虽在包围盒内但距弧线 60px，必须不命中！
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 185, 0));
+    expect(engine.context.monitor!.hoveredGroup).toBeNull();
+
+    // 右键拱顶选中开放曲线 -> 再右键拱下方空白 (200, 185) 应能取消选中！
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 125, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 125, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 125, 2));
+    expect(engine.toolMap.get('line')!.draft?.id).toBe('arch-spline');
+
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 185, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 185, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 185, 2));
+    expect(engine.toolMap.get('line')!.draft).toBeNull();
+
+    // --- 验证闭合曲线 ClosedSpline ---
+    // 向上鼓出的弧顶内侧 (550, 100) 超出锚点 y=150，必须精确命中！
+    canvas.dispatchEvent(mkMouse('mousemove', 550, 100, 0));
+    expect(engine.context.monitor!.hoveredGroup?.id).toBe('c-closed-spline');
+
+    // 右侧凹口空白 (630, 250) 虽在包围盒内但在曲线外，必须不命中！
+    canvas.dispatchEvent(mkMouse('mousemove', 630, 250, 0));
+    expect(engine.context.monitor!.hoveredGroup).toBeNull();
+
+    // 左侧实心填充内部 (475, 250) 必须命中且可右键选中，再右键凹口空白 (630, 250) 取消选中！
+    canvas.dispatchEvent(mkMouse('mousemove', 475, 250, 0));
+    expect(engine.context.monitor!.hoveredGroup?.id).toBe('c-closed-spline');
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 475, 250, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 475, 250, 2));
+    expect(engine.toolMap.get('polygon')!.draft?.id).toBe('c-closed-spline');
+
+    canvas.dispatchEvent(mkMouse('mousemove', 630, 250, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 630, 250, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 630, 250, 2));
+    expect(engine.toolMap.get('polygon')!.draft).toBeNull();
+
+    engine.destroy();
+  });
 });

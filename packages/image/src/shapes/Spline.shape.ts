@@ -1,16 +1,23 @@
 import cloneDeep from 'lodash.clonedeep';
+import type { BBox } from 'rbush';
 
 import { Shape } from './Shape';
 import type { AxisPoint } from './Point.shape';
 import type { LineParams, LineStyle } from './Line.shape';
 import { getFallbackAxisInstance } from '../core/EngineContext';
 import { DEFAULT_LABEL_COLOR } from '../constant';
+import { computeCubicBezierBBox, getMinDistanceToPolyline, tessellateCubicBezier } from '../renderer/geometry.util';
 
 export interface CurveParams extends LineParams {
   controlPoints: [AxisPoint, AxisPoint];
 }
 
 export class Spline extends Shape<LineStyle> {
+  /**
+   * 曲线命中屏幕像素容差（与缩放无关）
+   */
+  static DISTANCE_THRESHOLD = 4 as const;
+
   static DEFAULT_STYLE: Required<LineStyle> = {
     stroke: DEFAULT_LABEL_COLOR,
     strokeWidth: 2,
@@ -32,6 +39,12 @@ export class Spline extends Shape<LineStyle> {
 
   private _cachedCtrlGeomVersion = -1;
 
+  private _cachedPolyline: AxisPoint[] = [];
+
+  private _cachedPolyAxisVersion = -1;
+
+  private _cachedPolyGeomVersion = -1;
+
   public style: Required<LineStyle> = Spline.DEFAULT_STYLE;
 
   constructor({ id, controlPoints, coordinate, style, mutable, indexInRBush }: CurveParams) {
@@ -50,8 +63,41 @@ export class Spline extends Shape<LineStyle> {
     this.update();
   }
 
+  private _getHitTolerance(): number {
+    return Math.max(5, (this.style.strokeWidth ?? 2) / 2 + Spline.DISTANCE_THRESHOLD);
+  }
+
+  protected _computeOriginBBox(): BBox {
+    const raw = this._rawCoordinate;
+    const ctrl = this._rawControlPoints;
+    if (!raw || raw.length < 2 || !ctrl || ctrl.length < 2) {
+      return super._computeOriginBBox();
+    }
+
+    return computeCubicBezierBBox(raw[0], ctrl[0], ctrl[1], raw[1]);
+  }
+
   protected _computeScreenPadding(): number {
-    return (this.style.strokeWidth ?? 0) + 4;
+    return this._getHitTolerance();
+  }
+
+  private _getDynamicPolyline(): AxisPoint[] {
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
+    const axisVer = currentAxis ? currentAxis.transformVersion : 0;
+
+    if (this._cachedPolyAxisVersion !== axisVer || this._cachedPolyGeomVersion !== this._geomVersion) {
+      const coords = this.dynamicCoordinate;
+      const ctrls = this.dynamicControlPoints;
+      if (coords.length >= 2 && ctrls.length >= 2) {
+        this._cachedPolyline = tessellateCubicBezier(coords[0], ctrls[0], ctrls[1], coords[1], 0.75);
+      } else {
+        this._cachedPolyline = coords;
+      }
+      this._cachedPolyAxisVersion = axisVer;
+      this._cachedPolyGeomVersion = this._geomVersion;
+    }
+
+    return this._cachedPolyline;
   }
 
   public serialize() {
@@ -125,16 +171,23 @@ export class Spline extends Shape<LineStyle> {
   }
 
   /**
-   * TODO：曲线是否在鼠标指针下
+   * 曲线是否在鼠标指针下：先用精确贝塞尔包围盒粗排，再按屏幕像素距离精排
    *
    * @param mouseCoord 鼠标坐标
    */
-  public isUnderCursor(_mouseCoord: AxisPoint) {
+  public isUnderCursor(mouseCoord: AxisPoint) {
     const { bbox } = this;
 
-    return (
-      bbox.maxX > _mouseCoord.x && bbox.minX < _mouseCoord.x && bbox.maxY > _mouseCoord.y && bbox.minY < _mouseCoord.y
-    );
+    if (mouseCoord.x < bbox.minX || mouseCoord.x > bbox.maxX || mouseCoord.y < bbox.minY || mouseCoord.y > bbox.maxY) {
+      return false;
+    }
+
+    const polyline = this._getDynamicPolyline();
+    if (polyline.length < 2) {
+      return false;
+    }
+
+    return getMinDistanceToPolyline(mouseCoord, polyline, false) <= this._getHitTolerance();
   }
 
   public render(ctx: CanvasRenderingContext2D | null) {

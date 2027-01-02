@@ -238,6 +238,8 @@ export class DraftPolygonCurve extends Draft<PolygonData, LineStyle> {
         closedSpline.updateControlPointByPointIndex(_pointIndex, 'end', { ...point.coordinate[0] });
       }
     });
+
+    this.group.update();
   };
 
   private _onSlopePointUp = () => {

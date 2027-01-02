@@ -1,4 +1,5 @@
 import earcut from 'earcut';
+import type { BBox } from 'rbush';
 
 import type { AxisPoint } from '../shapes/Point.shape';
 
@@ -318,4 +319,161 @@ export function computeArrowTriangle(
     { x: end.x + wings[0].x, y: end.y + wings[0].y },
     { x: end.x + wings[1].x, y: end.y + wings[1].y },
   ];
+}
+
+function evalCubic1D(v0: number, v1: number, v2: number, v3: number, t: number): number {
+  const mt = 1 - t;
+  return mt * mt * mt * v0 + 3 * mt * mt * t * v1 + 3 * mt * t * t * v2 + t * t * t * v3;
+}
+
+function cubicExtrema1D(v0: number, v1: number, v2: number, v3: number): [number, number] {
+  let minVal = Math.min(v0, v3);
+  let maxVal = Math.max(v0, v3);
+
+  const a = -v0 + 3 * v1 - 3 * v2 + v3;
+  const b = 2 * (v0 - 2 * v1 + v2);
+  const c = v1 - v0;
+
+  const checkT = (t: number) => {
+    if (t > 0 && t < 1) {
+      const val = evalCubic1D(v0, v1, v2, v3, t);
+      if (val < minVal) minVal = val;
+      if (val > maxVal) maxVal = val;
+    }
+  };
+
+  if (Math.abs(a) < 1e-9) {
+    if (Math.abs(b) > 1e-9) {
+      checkT(-c / b);
+    }
+  } else {
+    const disc = b * b - 4 * a * c;
+    if (disc >= 0) {
+      const sqrtDisc = Math.sqrt(disc);
+      const inv2a = 1 / (2 * a);
+      checkT((-b - sqrtDisc) * inv2a);
+      checkT((-b + sqrtDisc) * inv2a);
+    }
+  }
+
+  return [minVal, maxVal];
+}
+
+/**
+ * 解析计算单段三次贝塞尔曲线的精确紧致包围盒（含曲率极值点，不漏鼓出弧段也不过度膨胀）。
+ */
+export function computeCubicBezierBBox(p0: AxisPoint, p1: AxisPoint, p2: AxisPoint, p3: AxisPoint): BBox {
+  const [minX, maxX] = cubicExtrema1D(p0.x, p1.x, p2.x, p3.x);
+  const [minY, maxY] = cubicExtrema1D(p0.y, p1.y, p2.y, p3.y);
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * 解析计算闭合三次贝塞尔样条曲线的精确紧致包围盒。
+ */
+export function computeClosedSplineBBox(anchors: AxisPoint[], controlPoints: AxisPoint[]): BBox {
+  if (anchors.length === 0) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+
+  if (anchors.length === 1) {
+    return { minX: anchors[0].x, minY: anchors[0].y, maxX: anchors[0].x, maxY: anchors[0].y };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let ctrlIdx = 0;
+
+  for (let i = 0; i < anchors.length; i++) {
+    const start = anchors[i];
+    const end = anchors[(i + 1) % anchors.length];
+    const c1 = controlPoints[ctrlIdx] ?? start;
+    const c2 = controlPoints[ctrlIdx + 1] ?? end;
+    ctrlIdx += 2;
+
+    const seg = computeCubicBezierBBox(start, c1, c2, end);
+    if (seg.minX < minX) minX = seg.minX;
+    if (seg.minY < minY) minY = seg.minY;
+    if (seg.maxX > maxX) maxX = seg.maxX;
+    if (seg.maxY > maxY) maxY = seg.maxY;
+  }
+
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * 非零环绕规则点在多边形内判定（与 Canvas2D ctx.fill('nonzero') 及 WebGL2 Stencil 填充语义一致）。
+ */
+export function isPointInPolygonNonZero(point: AxisPoint, polygon: AxisPoint[]): boolean {
+  const n = polygon.length;
+  if (n < 3) {
+    return false;
+  }
+
+  const px = point.x;
+  const py = point.y;
+  let winding = 0;
+
+  for (let i = 0; i < n; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % n];
+
+    if (a.y <= py) {
+      if (b.y > py && (b.x - a.x) * (py - a.y) - (px - a.x) * (b.y - a.y) > 0) {
+        winding += 1;
+      }
+    } else if (b.y <= py && (b.x - a.x) * (py - a.y) - (px - a.x) * (b.y - a.y) < 0) {
+      winding -= 1;
+    }
+  }
+
+  return winding !== 0;
+}
+
+/**
+ * 计算点到折线（开放或闭合）的最短欧氏距离。
+ */
+export function getMinDistanceToPolyline(point: AxisPoint, points: AxisPoint[], closed = false): number {
+  const n = points.length;
+  if (n === 0) {
+    return Infinity;
+  }
+  if (n === 1) {
+    return Math.hypot(point.x - points[0].x, point.y - points[0].y);
+  }
+
+  const px = point.x;
+  const py = point.y;
+  const segCount = closed ? n : n - 1;
+  let minDistSq = Infinity;
+
+  for (let i = 0; i < segCount; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+
+    let distSq: number;
+    if (lenSq < 1e-9) {
+      const ex = px - a.x;
+      const ey = py - a.y;
+      distSq = ex * ex + ey * ey;
+    } else {
+      let t = ((px - a.x) * dx + (py - a.y) * dy) / lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const cx = a.x + t * dx - px;
+      const cy = a.y + t * dy - py;
+      distSq = cx * cx + cy * cy;
+    }
+
+    if (distSq < minDistSq) {
+      minDistSq = distSq;
+    }
+  }
+
+  return Math.sqrt(minDistSq);
 }

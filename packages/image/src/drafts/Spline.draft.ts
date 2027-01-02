@@ -4,6 +4,7 @@ import type { AllShape } from '@/shapes/types';
 
 import type { LineStyle } from '../shapes/Line.shape';
 import { AnnotationLine, type LineData } from '../annotations';
+import type { AxisPoint } from '../shapes';
 import { Spline } from '../shapes';
 import type { AnnotationParams } from '../annotations/Annotation';
 import type { ControllerPoint } from './ControllerPoint';
@@ -213,7 +214,16 @@ export class DraftLineCurve extends Draft<LineData, LineStyle> {
         curve.controlPoints[1] = { ...point.coordinate[0] };
       }
     });
+
+    this.group.update();
   };
+
+  /**
+   * 曲线草稿按真实曲线距离与控制柄判定命中，避免在远离曲线的矩形包围盒空白处误判为命中
+   */
+  public isUnderCursor(mouseCoord: AxisPoint) {
+    return Boolean(this.group.isShapesUnderCursor(mouseCoord));
+  }
 
   private _onSlopePointUp = () => {
     this._effectedCurves = [];
