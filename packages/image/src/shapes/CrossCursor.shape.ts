@@ -4,7 +4,7 @@ export interface CursorStyle {
   /** 线条颜色 */
   stroke?: string;
 
-  /** 线条宽度 */
+  /** 线条宽度（逻辑 CSS 像素） */
   strokeWidth?: number;
 
   fill?: string;
@@ -21,12 +21,14 @@ export interface CursorParams {
   style?: CursorStyle;
 }
 
-const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+function getDpr() {
+  return typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+}
 
 export class Cursor {
   private _style: Required<CursorStyle> = {
     stroke: DEFAULT_LABEL_COLOR,
-    strokeWidth: dpr,
+    strokeWidth: 1,
     fill: '#fff',
   };
 
@@ -68,6 +70,7 @@ export class Cursor {
   }
 
   public render(_ctx: CanvasRenderingContext2D | null) {
+    // eslint-disable-next-line no-console
     console.log('not implemented');
   }
 }
@@ -86,28 +89,29 @@ export class CrossCursor extends Cursor {
     }
 
     const { stroke, strokeWidth, fill } = this.style;
+    const dpr = getDpr();
     const canvas = ctx.canvas;
+    const logicalWidth = canvas.width / dpr;
+    const logicalHeight = canvas.height / dpr;
+    const halfW = strokeWidth * 0.5;
+    const snapEdge = (v: number) => Math.round(v * dpr) / dpr;
+    const vx0 = snapEdge(finalX - halfW);
+    const vx1 = Math.max(vx0 + 1 / dpr, snapEdge(finalX + halfW));
+    const hy0 = snapEdge(finalY - halfW);
+    const hy1 = Math.max(hy0 + 1 / dpr, snapEdge(finalY + halfW));
 
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = strokeWidth;
-    // 根据给定的坐标在canvas上画十字线
-    ctx.beginPath();
+    ctx.save();
     ctx.globalAlpha = 0.8;
-    ctx.moveTo(finalX, 0);
-    ctx.lineTo(finalX, canvas.height * 10);
-    ctx.moveTo(0, finalY);
-    ctx.lineTo(canvas.width * 10, finalY);
-    ctx.stroke();
-    ctx.translate(finalX, finalY);
+    ctx.fillStyle = stroke;
+    // 对齐物理像素网格绘制十字细线，避免 HiDPI 下重复乘 dpr 或亚像素模糊发粗
+    ctx.fillRect(vx0, 0, vx1 - vx0, logicalHeight);
+    ctx.fillRect(0, hy0, logicalWidth, hy1 - hy0);
+
     // 中心点白色
-    ctx.globalAlpha = 0.8;
     ctx.fillStyle = fill;
-    ctx.strokeStyle = 'transparent';
-    ctx.lineWidth = 0;
-    ctx.arc(0, 0, dpr, 0, 2 * Math.PI, false);
+    ctx.beginPath();
+    ctx.arc((vx0 + vx1) * 0.5, (hy0 + hy1) * 0.5, Math.max(1, strokeWidth), 0, 2 * Math.PI, false);
     ctx.fill();
-
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.restore();
   }
 }

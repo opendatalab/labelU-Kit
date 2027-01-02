@@ -1196,36 +1196,103 @@ export class WebGL2Backend implements IRenderBackend {
       return;
     }
 
-    const lineCommands: DrawCommand[] = [
-      {
-        kind: 'polyline',
-        item: {
-          points: [
-            { x: cursor.x, y: 0 },
-            { x: cursor.x, y: height },
-          ],
-          stroke: cursor.stroke,
-          strokeWidth: cursor.strokeWidth,
-          opacity: cursor.opacity,
-        },
-      },
-      {
-        kind: 'polyline',
-        item: {
-          points: [
-            { x: 0, y: cursor.y },
-            { x: width, y: cursor.y },
-          ],
-          stroke: cursor.stroke,
-          strokeWidth: cursor.strokeWidth,
-          opacity: cursor.opacity,
-        },
-      },
+    const halfW = cursor.strokeWidth * 0.5;
+    const snapEdge = (v: number) => Math.round(v * dpr) / dpr;
+    const vx0 = snapEdge(cursor.x - halfW);
+    const vx1 = Math.max(vx0 + 1 / dpr, snapEdge(cursor.x + halfW));
+    const hy0 = snapEdge(cursor.y - halfW);
+    const hy1 = Math.max(hy0 + 1 / dpr, snapEdge(cursor.y + halfW));
+
+    const r = cursor.stroke[0];
+    const g = cursor.stroke[1];
+    const b = cursor.stroke[2];
+    const a = cursor.stroke[3] * cursor.opacity;
+
+    // 轴对齐矩形直接按物理像素边界绘制，避免斜线抗锯齿羽化导致 1px 十字线发粗发虚
+    const barTris = [
+      // 竖线
+      vx0,
+      0,
+      r,
+      g,
+      b,
+      a,
+      vx1,
+      0,
+      r,
+      g,
+      b,
+      a,
+      vx0,
+      height,
+      r,
+      g,
+      b,
+      a,
+      vx1,
+      0,
+      r,
+      g,
+      b,
+      a,
+      vx1,
+      height,
+      r,
+      g,
+      b,
+      a,
+      vx0,
+      height,
+      r,
+      g,
+      b,
+      a,
+      // 横线
+      0,
+      hy0,
+      r,
+      g,
+      b,
+      a,
+      width,
+      hy0,
+      r,
+      g,
+      b,
+      a,
+      0,
+      hy1,
+      r,
+      g,
+      b,
+      a,
+      width,
+      hy0,
+      r,
+      g,
+      b,
+      a,
+      width,
+      hy1,
+      r,
+      g,
+      b,
+      a,
+      0,
+      hy1,
+      r,
+      g,
+      b,
+      a,
+    ];
+    this._drawTriangles(barTris, width, height);
+
+    const dotCommand: DrawCommand[] = [
       {
         kind: 'point',
         item: {
-          x: cursor.x,
-          y: cursor.y,
+          x: (vx0 + vx1) * 0.5,
+          y: (hy0 + hy1) * 0.5,
           radius: cursor.dotRadius,
           fill: cursor.fill,
           stroke: [0, 0, 0, 0],
@@ -1235,7 +1302,7 @@ export class WebGL2Backend implements IRenderBackend {
       },
     ];
 
-    this._renderCommandList(lineCommands, width, height, dpr);
+    this._renderCommandList(dotCommand, width, height, dpr);
   }
 
   private _renderCustomCursorOverlay(renderFn: (ctx: CanvasRenderingContext2D) => void) {

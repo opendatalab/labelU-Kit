@@ -621,4 +621,33 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
 
     engine.destroy();
   });
+
+  it('uses crisp 1px crosshair stroke width regardless of devicePixelRatio', () => {
+    const originalDpr = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+
+    try {
+      const container = makeContainer();
+      const engine = new Annotator({
+        container,
+        width: 400,
+        height: 300,
+        image: { url: '', rotate: 0 },
+      });
+
+      const cursor = engine.context.cursorManager?.cursor;
+      expect(cursor?.style.strokeWidth).toBe(1);
+
+      // 触发一次光标渲染（WebGL2 路径）
+      engine.context.cursorManager?.moveCursor(100, 120);
+      engine.render();
+
+      const gl = mockGlInstances[0];
+      expect(gl._calls.drawArrays).toBeGreaterThan(0);
+
+      engine.destroy();
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', { value: originalDpr, configurable: true });
+    }
+  });
 });

@@ -257,7 +257,7 @@ export function collectTextLabels(annotations: Annotation<any, any>[]): TextLabe
  */
 export function resolveCursorRender(
   cursorManager: CursorManager | null,
-  dpr: number,
+  _dpr: number,
 ): { cursor: CrossCursorRenderItem | null; customCursorRender: ((ctx: CanvasRenderingContext2D) => void) | null } {
   if (!cursorManager || cursorManager.disabled || !cursorManager.cursor) {
     return { cursor: null, customCursorRender: null };
@@ -269,14 +269,15 @@ export function resolveCursorRender(
     if (!x && !y) {
       return { cursor: null, customCursorRender: null };
     }
+    const strokeWidth = active.style.strokeWidth ?? 1;
     return {
       cursor: {
         x,
         y,
         stroke: parseColorRGBA(active.style.stroke),
-        strokeWidth: active.style.strokeWidth ?? dpr,
+        strokeWidth,
         fill: parseColorRGBA(active.style.fill),
-        dotRadius: dpr,
+        dotRadius: Math.max(1, strokeWidth),
         opacity: 0.8,
       },
       customCursorRender: null,

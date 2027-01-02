@@ -409,20 +409,23 @@ export class Canvas2DBackend implements IRenderBackend {
       return;
     }
 
+    const dpr = this.ratio || 1;
+    const halfW = cursor.strokeWidth * 0.5;
+    const snapEdge = (v: number) => Math.round(v * dpr) / dpr;
+    const vx0 = snapEdge(cursor.x - halfW);
+    const vx1 = Math.max(vx0 + 1 / dpr, snapEdge(cursor.x + halfW));
+    const hy0 = snapEdge(cursor.y - halfW);
+    const hy1 = Math.max(hy0 + 1 / dpr, snapEdge(cursor.y + halfW));
+
     ctx.save();
     ctx.globalAlpha = cursor.opacity;
-    ctx.strokeStyle = rgbaToCss(cursor.stroke);
-    ctx.lineWidth = cursor.strokeWidth;
-    ctx.beginPath();
-    ctx.moveTo(cursor.x, 0);
-    ctx.lineTo(cursor.x, height);
-    ctx.moveTo(0, cursor.y);
-    ctx.lineTo(width, cursor.y);
-    ctx.stroke();
+    ctx.fillStyle = rgbaToCss(cursor.stroke);
+    ctx.fillRect(vx0, 0, vx1 - vx0, height);
+    ctx.fillRect(0, hy0, width, hy1 - hy0);
 
     ctx.fillStyle = rgbaToCss(cursor.fill);
     ctx.beginPath();
-    ctx.arc(cursor.x, cursor.y, cursor.dotRadius, 0, Math.PI * 2, false);
+    ctx.arc((vx0 + vx1) * 0.5, (hy0 + hy1) * 0.5, cursor.dotRadius, 0, Math.PI * 2, false);
     ctx.fill();
     ctx.restore();
   }
