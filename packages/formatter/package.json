@@ -37,7 +37,7 @@
     "filesize": "10.0.6"
   },
   "devDependencies": {
-    "typescript": "4.8.4",
+    "typescript": "^5.9.3",
     "@types/rollup-plugin-peer-deps-external": "^2.2.1",
     "react": "^18.0.0",
     "react-dom": "^18.1.0",
