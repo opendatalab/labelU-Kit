@@ -64,6 +64,108 @@ export function triangulatePolygon(points: AxisPoint[], cacheKey?: string): numb
   return indices;
 }
 
+function segmentsIntersectOrTouch(a: AxisPoint, b: AxisPoint, c: AxisPoint, d: AxisPoint): boolean {
+  const minAx = Math.min(a.x, b.x);
+  const maxAx = Math.max(a.x, b.x);
+  const minAy = Math.min(a.y, b.y);
+  const maxAy = Math.max(a.y, b.y);
+  const minCx = Math.min(c.x, d.x);
+  const maxCx = Math.max(c.x, d.x);
+  const minCy = Math.min(c.y, d.y);
+  const maxCy = Math.max(c.y, d.y);
+
+  if (maxAx < minCx || maxCx < minAx || maxAy < minCy || maxCy < minAy) {
+    return false;
+  }
+
+  const cross = (p: AxisPoint, q: AxisPoint, r: AxisPoint) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+
+  const d1 = cross(a, b, c);
+  const d2 = cross(a, b, d);
+  const d3 = cross(c, d, a);
+  const d4 = cross(c, d, b);
+
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+
+  const eps = 1e-6;
+  const onSegment = (p: AxisPoint, q: AxisPoint, r: AxisPoint) =>
+    r.x >= Math.min(p.x, q.x) - eps &&
+    r.x <= Math.max(p.x, q.x) + eps &&
+    r.y >= Math.min(p.y, q.y) - eps &&
+    r.y <= Math.max(p.y, q.y) + eps;
+
+  if (Math.abs(d1) <= eps && onSegment(a, b, c)) return true;
+  if (Math.abs(d2) <= eps && onSegment(a, b, d)) return true;
+  if (Math.abs(d3) <= eps && onSegment(c, d, a)) return true;
+  if (Math.abs(d4) <= eps && onSegment(c, d, b)) return true;
+
+  return false;
+}
+
+/**
+ * 判断多边形是否为无自相交的简单多边形（用于决定可否安全直接合批 earcut 三角形）。
+ */
+export function isSimplePolygon(points: AxisPoint[]): boolean {
+  const n = points.length;
+  if (n < 3) {
+    return false;
+  }
+  if (n === 3) {
+    return true;
+  }
+  if (n > 64) {
+    return false;
+  }
+
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) {
+        continue;
+      }
+      const c = points[j];
+      const d = points[(j + 1) % n];
+      if (segmentsIntersectOrTouch(a, b, c, d)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * 验证 earcut 三角剖分面积是否与简单多边形自身面积守恒；
+ * 若存在自相交、退化折叠或耳切偏差则返回 false，交由硬件 Stencil 非零环绕规则精确填充。
+ */
+export function canUseEarcutDirectly(points: AxisPoint[], indices: number[]): boolean {
+  if (indices.length < 3 || !isSimplePolygon(points)) {
+    return false;
+  }
+
+  let signedArea2 = 0;
+  const n = points.length;
+  for (let i = 0; i < n; i++) {
+    const p = points[i];
+    const q = points[(i + 1) % n];
+    signedArea2 += p.x * q.y - q.x * p.y;
+  }
+  const polyArea2 = Math.abs(signedArea2);
+
+  let triArea2 = 0;
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = points[indices[t]];
+    const b = points[indices[t + 1]];
+    const c = points[indices[t + 2]];
+    triArea2 += Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+  }
+
+  return Math.abs(triArea2 - polyArea2) <= Math.max(2.0, polyArea2 * 1e-2);
+}
+
 /**
  * 三次贝塞尔曲线自适应细分（De Casteljau 平坦度判据，控制误差 < tolerance 像素）。
  * 保证缩放放大到 20x 时曲线依然平滑，缩小时顶点数极少。

@@ -149,14 +149,22 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
       bindShape: primaryShape,
       hostOriginSize,
       getScreenPosition: (shape, size, viewOffset, viewScale) => {
-        const p = shape.rawCoordinate[minYIdx] ?? shape.rawCoordinate[0];
+        const raw = shape.rawCoordinate;
+        const p = raw[minYIdx] ?? raw[0];
+        if (!p) {
+          return { x: 0, y: 0 };
+        }
         return {
           x: viewOffset.x + p.x * viewScale,
           y: viewOffset.y + p.y * viewScale - size.height - Annotation.strokeWidth - 2,
         };
       },
       getPosition: (shape, size) => {
-        const point = shape.dynamicCoordinate[minYIdx] ?? shape.dynamicCoordinate[0];
+        const coords = shape.dynamicCoordinate;
+        const point = coords[minYIdx] ?? coords[0];
+        if (!point) {
+          return { x: 0, y: 0 };
+        }
         return {
           x: point.x,
           y: point.y - size.height - Annotation.strokeWidth - 2,
@@ -181,14 +189,22 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
         bindShape: primaryShape,
         hostOriginSize,
         getScreenPosition: (shape, _size, viewOffset, viewScale) => {
-          const p = shape.rawCoordinate[maxYIdx] ?? shape.rawCoordinate[0];
+          const raw = shape.rawCoordinate;
+          const p = raw[maxYIdx] ?? raw[0];
+          if (!p) {
+            return { x: 0, y: 0 };
+          }
           return {
             x: viewOffset.x + p.x * viewScale,
             y: viewOffset.y + p.y * viewScale + Annotation.strokeWidth + 4,
           };
         },
         getPosition: (shape) => {
-          const point = shape.dynamicCoordinate[maxYIdx] ?? shape.dynamicCoordinate[0];
+          const coords = shape.dynamicCoordinate;
+          const point = coords[maxYIdx] ?? coords[0];
+          if (!point) {
+            return { x: 0, y: 0 };
+          }
           return {
             x: point.x,
             y: point.y + Annotation.strokeWidth + 4,

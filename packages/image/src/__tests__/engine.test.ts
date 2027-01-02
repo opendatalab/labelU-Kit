@@ -85,6 +85,16 @@ function createMockWebGL2Context(options?: { throwOnImageUpload?: boolean; maxTe
     ONE_MINUS_SRC_ALPHA: 0x0303,
     ONE: 1,
     COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    STENCIL_TEST: 0x0b90,
+    ALWAYS: 0x0207,
+    NOTEQUAL: 0x0205,
+    KEEP: 0x1e00,
+    ZERO: 0,
+    INCR_WRAP: 0x8507,
+    DECR_WRAP: 0x8508,
+    FRONT: 0x0404,
+    BACK: 0x0405,
     MAX_TEXTURE_SIZE: 0x0d33,
     UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
     UNPACK_ROW_LENGTH: 0x0cf2,
@@ -137,8 +147,16 @@ function createMockWebGL2Context(options?: { throwOnImageUpload?: boolean; maxTe
     texSubImage2D: vi.fn(() => track('texSubImage2D')),
     viewport: vi.fn(),
     clearColor: vi.fn(),
+    clearStencil: vi.fn(),
     clear: vi.fn(() => track('clear')),
     enable: vi.fn(),
+    disable: vi.fn(),
+    colorMask: vi.fn(),
+    stencilMask: vi.fn(),
+    stencilFunc: vi.fn(),
+    stencilOp: vi.fn(),
+    stencilOpSeparate: vi.fn(),
+    getContextAttributes: vi.fn(() => ({ stencil: true })),
     blendFunc: vi.fn(),
     blendFuncSeparate: vi.fn(),
     useProgram: vi.fn(),
@@ -835,5 +853,193 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
     } finally {
       Object.defineProperty(window, 'devicePixelRatio', { value: originalDpr, configurable: true });
     }
+  });
+
+  it('preserves RBush index on unselect/reselect for single polygon & rect and fills self-intersecting polygons via stencil', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      image: { url: '', rotate: 0 },
+      polygon: { labels: [{ key: '多边形', value: 'poly', color: '#22c55e' }] } as any,
+      rect: { labels: [{ key: '矩形', value: 'rect', color: '#ff0000' }] } as any,
+    });
+
+    const canvas = engine.renderer!.canvas;
+    const mkMouse = (type: string, x: number, y: number, button = 0) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+
+    // 1. 鼠标绘制一个 4 点多边形并右键闭合
+    engine.switch('polygon', 'poly');
+    for (const [x, y] of [
+      [100, 100],
+      [300, 100],
+      [300, 300],
+      [100, 300],
+    ]) {
+      canvas.dispatchEvent(mkMouse('mousemove', x, y, 0));
+      canvas.dispatchEvent(mkMouse('mousedown', x, y, 0));
+      canvas.dispatchEvent(mkMouse('mouseup', x, y, 0));
+      engine.context.axis!.resetOffset();
+    }
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 200, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 200, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 200, 2));
+
+    const polyTool = engine.toolMap.get('polygon')!;
+    expect(polyTool.draft).not.toBeNull();
+    expect(polyTool.drawing!.size).toBe(0);
+
+    // 2. 右键空白处取消选中（归档唯一标注时 RBush 内部 clear 不得清空待入树的归档标注）
+    canvas.dispatchEvent(mkMouse('mousemove', 550, 500, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 550, 500, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 550, 500, 2));
+
+    expect(polyTool.draft).toBeNull();
+    expect(polyTool.drawing!.size).toBe(1);
+    expect(engine.context.rbush!.all().length).toBeGreaterThan(0);
+
+    // 3. 鼠标移回多边形内部并右键再次选中
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 200, 0));
+    expect(engine.context.monitor!.hoveredGroup).not.toBeNull();
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 200, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 200, 2));
+
+    expect(polyTool.draft).not.toBeNull();
+    expect(engine.context.monitor!.selectedAnnotationId).toBe(polyTool.draft!.id);
+
+    // 4. 缩放后再取消选中 -> 再次右键选中
+    engine.setScale(1.5);
+    canvas.dispatchEvent(mkMouse('mousemove', 700, 550, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 700, 550, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 700, 550, 2));
+    expect(polyTool.draft).toBeNull();
+
+    const scaledInside = engine.context.axis!.getScaledCoord({ x: 200, y: 200 });
+    canvas.dispatchEvent(mkMouse('mousemove', scaledInside.x, scaledInside.y, 0));
+    expect(engine.context.monitor!.hoveredGroup).not.toBeNull();
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', scaledInside.x, scaledInside.y, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', scaledInside.x, scaledInside.y, 2));
+    expect(polyTool.draft).not.toBeNull();
+
+    // 5. 验证 WebGL2 对多边形填充使用硬件 Stencil 非零环绕规则（兼容自相交多边形）
+    const gl = mockGlInstances[mockGlInstances.length - 1];
+    expect(gl.stencilOpSeparate).toHaveBeenCalled();
+
+    engine.destroy();
+  });
+
+  it('maintains full backward compatibility for hover & right-click selection across rect, point, line, cuboid, and showOrder toggle', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      showOrder: false,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '矩形', value: 'r', color: '#ff0000' }] } as any,
+      point: { labels: [{ key: '点', value: 'p', color: '#00ff00' }] } as any,
+      line: { labels: [{ key: '线', value: 'l', color: '#0000ff' }] } as any,
+      polygon: { labels: [{ key: '面', value: 'pg', color: '#ffaa00' }] } as any,
+      cuboid: { labels: [{ key: '框3D', value: 'c', color: '#aa00ff' }] } as any,
+    });
+
+    engine.loadData('rect', [{ id: 'r1', order: 1, x: 20, y: 20, width: 80, height: 60, label: 'r' }]);
+    engine.loadData('point', [{ id: 'p1', order: 2, x: 160, y: 50, label: 'p' }]);
+    engine.loadData('line', [
+      {
+        id: 'l1',
+        order: 3,
+        type: 'line',
+        label: 'l',
+        points: [
+          { id: 'lv1', x: 220, y: 50 },
+          { id: 'lv2', x: 320, y: 50 },
+        ],
+      },
+    ]);
+    engine.loadData('polygon', [
+      {
+        id: 'pg1',
+        order: 4,
+        type: 'line',
+        label: 'pg',
+        points: [
+          { id: 'pv1', x: 360, y: 20 },
+          { id: 'pv2', x: 460, y: 20 },
+          { id: 'pv3', x: 410, y: 120 },
+        ],
+      },
+    ]);
+    engine.loadData('cuboid', [
+      {
+        id: 'c1',
+        order: 5,
+        direction: 'front',
+        label: 'c',
+        front: {
+          tl: { x: 500, y: 40 },
+          tr: { x: 580, y: 40 },
+          br: { x: 580, y: 120 },
+          bl: { x: 500, y: 120 },
+        },
+        back: {
+          tl: { x: 520, y: 20 },
+          tr: { x: 600, y: 20 },
+          br: { x: 600, y: 100 },
+          bl: { x: 520, y: 100 },
+        },
+      },
+    ]);
+
+    // 切换 showOrder 后，所有工具的 RBush 索引都应完好保留（不因某工具 clearDrawing 误清其他工具）
+    engine.showOrder = true;
+
+    const canvas = engine.renderer!.canvas;
+    const mkMouse = (type: string, x: number, y: number, button = 0) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+
+    const verifyRightClickSelect = (
+      toolName: 'rect' | 'point' | 'line' | 'polygon' | 'cuboid',
+      x: number,
+      y: number,
+      expectedId: string,
+    ) => {
+      canvas.dispatchEvent(mkMouse('mousemove', x, y, 0));
+      expect(engine.context.monitor!.hoveredGroup?.id).toBe(expectedId);
+      engine.context.axis!.resetOffset();
+      canvas.dispatchEvent(mkMouse('mousedown', x, y, 2));
+      canvas.dispatchEvent(mkMouse('mouseup', x, y, 2));
+      expect(engine.toolMap.get(toolName)!.draft?.id).toBe(expectedId);
+
+      // 右键空白处取消选中
+      canvas.dispatchEvent(mkMouse('mousemove', 750, 550, 0));
+      engine.context.axis!.resetOffset();
+      canvas.dispatchEvent(mkMouse('mousedown', 750, 550, 2));
+      canvas.dispatchEvent(mkMouse('mouseup', 750, 550, 2));
+      expect(engine.toolMap.get(toolName)!.draft).toBeNull();
+    };
+
+    verifyRightClickSelect('rect', 60, 50, 'r1');
+    verifyRightClickSelect('point', 160, 50, 'p1');
+    verifyRightClickSelect('line', 270, 50, 'l1');
+    verifyRightClickSelect('polygon', 410, 60, 'pg1');
+    verifyRightClickSelect('cuboid', 540, 80, 'c1');
+
+    engine.destroy();
   });
 });

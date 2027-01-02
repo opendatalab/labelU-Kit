@@ -1,6 +1,6 @@
 import { DEFAULT_BACKGROUND_COLOR } from '../constant';
 import { parseColorRGBA } from './color.util';
-import { computeArrowWingOffsets, triangulatePolygon } from './geometry.util';
+import { canUseEarcutDirectly, computeArrowWingOffsets, triangulatePolygon } from './geometry.util';
 import { TextAtlas } from './TextAtlas';
 import type {
   ActiveBackendType,
@@ -49,12 +49,21 @@ type StaticGpuBatch =
   | { kind: 'rect'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
   | { kind: 'point'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
   | { kind: 'triangle'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; vertexCount: number }
+  | {
+      kind: 'stencilPolygon';
+      fanVao: WebGLVertexArrayObject;
+      fanBuffer: WebGLBuffer;
+      fanVertexCount: number;
+      coverVao: WebGLVertexArrayObject;
+      coverBuffer: WebGLBuffer;
+    }
   | { kind: 'polyline'; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number };
 
 const ZERO_OFFSET = { x: 0, y: 0 };
 const LABEL_LOD_DENSE_THRESHOLD = 200;
 const LABEL_LOD_MIN_SCREEN_PX = 20;
 const LABEL_COARSE_CULL_MARGIN = 256;
+const STENCIL_POLYGON_STATIC_DIRECT_LIMIT = 100;
 
 export interface WebGL2BackendOptions {
   container: HTMLElement;
@@ -97,6 +106,8 @@ export class WebGL2Backend implements IRenderBackend {
   private _imageTiles: ImageTile[] = [];
 
   private _maxTextureSize: number;
+
+  private _hasStencil = false;
 
   private _textAtlas: TextAtlas;
 
@@ -169,6 +180,10 @@ export class WebGL2Backend implements IRenderBackend {
 
   private _triScratch: number[] = [];
 
+  private _stencilFanScratch: number[] = [];
+
+  private _stencilCoverScratch = new Float32Array(6 * 8);
+
   private _polylineScratch: number[] = [];
 
   private _bgVerts = new Float32Array(24);
@@ -196,7 +211,7 @@ export class WebGL2Backend implements IRenderBackend {
         antialias: true,
         alpha: false,
         depth: false,
-        stencil: false,
+        stencil: true,
         premultipliedAlpha: true,
         preserveDrawingBuffer: false,
         failIfMajorPerformanceCaveat: true,
@@ -228,6 +243,8 @@ export class WebGL2Backend implements IRenderBackend {
     this._width = options.width || options.container.clientWidth || 1;
     this._height = options.height || options.container.clientHeight || 1;
     this._maxTextureSize = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096, 8192);
+    this._hasStencil =
+      typeof gl.stencilOpSeparate === 'function' && (gl.getContextAttributes?.()?.stencil ?? true) !== false;
     this._textAtlas = new TextAtlas({ pageSize: Math.min(2048, this._maxTextureSize), dpr: this.ratio });
 
     this.canvas.style.position = 'absolute';
@@ -343,10 +360,15 @@ export class WebGL2Backend implements IRenderBackend {
 
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
 
-    // 1. 清屏背景色
+    // 1. 清屏背景色与模板缓冲
     const bgColor = parseColorRGBA(frame.background?.backgroundColor ?? DEFAULT_BACKGROUND_COLOR);
     gl.clearColor(bgColor[0], bgColor[1], bgColor[2], 1.0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (this._hasStencil) {
+      gl.clearStencil(0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    } else {
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
 
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -883,8 +905,15 @@ export class WebGL2Backend implements IRenderBackend {
       const gl = this._gl;
       for (let i = 0; i < this._staticBatches.length; i++) {
         const batch = this._staticBatches[i];
-        gl.deleteVertexArray(batch.vao);
-        gl.deleteBuffer(batch.buffer);
+        if (batch.kind === 'stencilPolygon') {
+          gl.deleteVertexArray(batch.fanVao);
+          gl.deleteBuffer(batch.fanBuffer);
+          gl.deleteVertexArray(batch.coverVao);
+          gl.deleteBuffer(batch.coverBuffer);
+        } else {
+          gl.deleteVertexArray(batch.vao);
+          gl.deleteBuffer(batch.buffer);
+        }
       }
     }
     this._staticBatches = [];
@@ -925,14 +954,7 @@ export class WebGL2Backend implements IRenderBackend {
           this._staticBatches.push({ kind: 'point', vao, buffer, count });
         }
       } else if (kind === 'polygonFill') {
-        const vertexCount = this._packPolygonFills(commands, i, end, this._triScratch);
-        if (vertexCount > 0) {
-          const buffer = gl.createBuffer()!;
-          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._triScratch), gl.STATIC_DRAW);
-          const vao = this._createTriVao(buffer);
-          this._staticBatches.push({ kind: 'triangle', vao, buffer, vertexCount });
-        }
+        this._buildStaticPolygonFillBatches(commands, i, end);
       } else if (kind === 'polyline') {
         const { segCount, arrowVertexCount } = this._packPolylines(
           commands,
@@ -999,6 +1021,17 @@ export class WebGL2Backend implements IRenderBackend {
         gl.uniform1f(this._triProg.uniforms.u_viewScale, scale);
         gl.bindVertexArray(batch.vao);
         gl.drawArrays(gl.TRIANGLES, 0, batch.vertexCount);
+      } else if (batch.kind === 'stencilPolygon') {
+        this._drawStencilPolygonVaos(
+          batch.fanVao,
+          batch.fanVertexCount,
+          batch.coverVao,
+          width,
+          height,
+          offsetX,
+          offsetY,
+          scale,
+        );
       } else if (batch.kind === 'polyline') {
         gl.useProgram(this._polylineProg.program);
         gl.uniform2f(this._polylineProg.uniforms.u_resolution, width, height);
@@ -1069,6 +1102,196 @@ export class WebGL2Backend implements IRenderBackend {
       count++;
     }
     return count;
+  }
+
+  private _packStencilPolygon(
+    item: PolygonFillRenderItem,
+    fanOut: number[],
+    coverOut: Float32Array,
+  ): { fanVertexCount: number } {
+    fanOut.length = 0;
+    const pts = item.points;
+    if (item.opacity <= 0 || item.fill[3] <= 0.0001 || pts.length < 3) {
+      return { fanVertexCount: 0 };
+    }
+
+    const p0 = pts[0];
+    let minX = p0.x;
+    let minY = p0.y;
+    let maxX = p0.x;
+    let maxY = p0.y;
+
+    for (let k = 1; k < pts.length; k++) {
+      const p = pts[k];
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+
+    // Pass 1 三角扇：按非零环绕规则写入模板，color.a=1 确保片元着色器不 discard
+    for (let k = 1; k < pts.length - 1; k++) {
+      const p1 = pts[k];
+      const p2 = pts[k + 1];
+      fanOut.push(p0.x, p0.y, 0, 0, 0, 0, 0, 1);
+      fanOut.push(p1.x, p1.y, 0, 0, 0, 0, 0, 1);
+      fanOut.push(p2.x, p2.y, 0, 0, 0, 0, 0, 1);
+    }
+
+    const r = item.fill[0];
+    const g = item.fill[1];
+    const b = item.fill[2];
+    const a = item.fill[3] * item.opacity;
+
+    // Pass 2 包围盒覆盖四边形（屏幕空间外扩 ±2px 保证 MSAA 边缘模板位全部清零）
+    let o = 0;
+    const pushVert = (x: number, y: number, ox: number, oy: number) => {
+      coverOut[o++] = x;
+      coverOut[o++] = y;
+      coverOut[o++] = ox;
+      coverOut[o++] = oy;
+      coverOut[o++] = r;
+      coverOut[o++] = g;
+      coverOut[o++] = b;
+      coverOut[o++] = a;
+    };
+    pushVert(minX, minY, -2, -2);
+    pushVert(maxX, minY, 2, -2);
+    pushVert(minX, maxY, -2, 2);
+    pushVert(maxX, minY, 2, -2);
+    pushVert(maxX, maxY, 2, 2);
+    pushVert(minX, maxY, -2, 2);
+
+    return { fanVertexCount: fanOut.length / 8 };
+  }
+
+  private _buildStaticPolygonFillBatches(commands: DrawCommand[], start: number, end: number) {
+    const gl = this._gl;
+    const runLen = end - start;
+    const preferStencilAll = this._hasStencil && runLen <= STENCIL_POLYGON_STATIC_DIRECT_LIMIT;
+    const triOut = this._triScratch;
+    triOut.length = 0;
+
+    const flushAccumulatedTriangles = () => {
+      if (triOut.length === 0) {
+        return;
+      }
+      const vertexCount = triOut.length / 8;
+      const buffer = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(triOut), gl.STATIC_DRAW);
+      const vao = this._createTriVao(buffer);
+      this._staticBatches.push({ kind: 'triangle', vao, buffer, vertexCount });
+      triOut.length = 0;
+    };
+
+    for (let i = start; i < end; i++) {
+      const item = (commands[i] as { kind: 'polygonFill'; item: PolygonFillRenderItem }).item;
+      if (item.opacity <= 0 || item.fill[3] <= 0.0001 || item.points.length < 3) {
+        continue;
+      }
+
+      if (preferStencilAll) {
+        const { fanVertexCount } = this._packStencilPolygon(item, this._stencilFanScratch, this._stencilCoverScratch);
+        if (fanVertexCount > 0) {
+          const fanBuffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, fanBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._stencilFanScratch), gl.STATIC_DRAW);
+          const fanVao = this._createTriVao(fanBuffer);
+
+          const coverBuffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, coverBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._stencilCoverScratch), gl.STATIC_DRAW);
+          const coverVao = this._createTriVao(coverBuffer);
+
+          this._staticBatches.push({
+            kind: 'stencilPolygon',
+            fanVao,
+            fanBuffer,
+            fanVertexCount,
+            coverVao,
+            coverBuffer,
+          });
+        }
+        continue;
+      }
+
+      const indices = item.indices ?? triangulatePolygon(item.points, item.cacheKey);
+      if (this._hasStencil && !canUseEarcutDirectly(item.points, indices)) {
+        flushAccumulatedTriangles();
+        const { fanVertexCount } = this._packStencilPolygon(item, this._stencilFanScratch, this._stencilCoverScratch);
+        if (fanVertexCount > 0) {
+          const fanBuffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, fanBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._stencilFanScratch), gl.STATIC_DRAW);
+          const fanVao = this._createTriVao(fanBuffer);
+
+          const coverBuffer = gl.createBuffer()!;
+          gl.bindBuffer(gl.ARRAY_BUFFER, coverBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._stencilCoverScratch), gl.STATIC_DRAW);
+          const coverVao = this._createTriVao(coverBuffer);
+
+          this._staticBatches.push({
+            kind: 'stencilPolygon',
+            fanVao,
+            fanBuffer,
+            fanVertexCount,
+            coverVao,
+            coverBuffer,
+          });
+        }
+        continue;
+      }
+
+      const r = item.fill[0];
+      const g = item.fill[1];
+      const b = item.fill[2];
+      const a = item.fill[3] * item.opacity;
+      for (let t = 0; t < indices.length; t++) {
+        const pt = item.points[indices[t]];
+        triOut.push(pt.x, pt.y, 0, 0, r, g, b, a);
+      }
+    }
+
+    flushAccumulatedTriangles();
+  }
+
+  private _drawStencilPolygonVaos(
+    fanVao: WebGLVertexArrayObject,
+    fanVertexCount: number,
+    coverVao: WebGLVertexArrayObject,
+    width: number,
+    height: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+  ) {
+    const gl = this._gl;
+    gl.useProgram(this._triProg.program);
+    gl.uniform2f(this._triProg.uniforms.u_resolution, width, height);
+    gl.uniform2f(this._triProg.uniforms.u_viewOffset, offsetX, offsetY);
+    gl.uniform1f(this._triProg.uniforms.u_viewScale, scale);
+
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilMask(0xff);
+
+    // Pass 1: 写入非零环绕数（完全对齐 Canvas2D ctx.fill('nonzero')）
+    gl.colorMask(false, false, false, false);
+    gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+    gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+    gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
+    gl.bindVertexArray(fanVao);
+    gl.drawArrays(gl.TRIANGLES, 0, fanVertexCount);
+
+    // Pass 2: 仅填充非零区域一次并自动将模板清零
+    gl.colorMask(true, true, true, true);
+    gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+    gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
+    gl.bindVertexArray(coverVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    gl.bindVertexArray(null);
+    gl.disable(gl.STENCIL_TEST);
   }
 
   private _packPolygonFills(commands: DrawCommand[], start: number, end: number, out: number[]): number {
@@ -1275,6 +1498,46 @@ export class WebGL2Backend implements IRenderBackend {
     offsetY: number,
     scale: number,
   ) {
+    if (this._hasStencil) {
+      const gl = this._gl;
+      gl.useProgram(this._triProg.program);
+      gl.uniform2f(this._triProg.uniforms.u_resolution, width, height);
+      gl.uniform2f(this._triProg.uniforms.u_viewOffset, offsetX, offsetY);
+      gl.uniform1f(this._triProg.uniforms.u_viewScale, scale);
+
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilMask(0xff);
+      gl.bindVertexArray(this._triVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._triVbo);
+
+      for (let i = start; i < end; i++) {
+        const item = (commands[i] as { kind: 'polygonFill'; item: PolygonFillRenderItem }).item;
+        const { fanVertexCount } = this._packStencilPolygon(item, this._stencilFanScratch, this._stencilCoverScratch);
+        if (fanVertexCount === 0) {
+          continue;
+        }
+
+        // Pass 1: 模板写入非零环绕数
+        gl.colorMask(false, false, false, false);
+        gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+        gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+        gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this._stencilFanScratch), gl.STREAM_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, fanVertexCount);
+
+        // Pass 2: 仅填充非零像素一次并自动归零模板
+        gl.colorMask(true, true, true, true);
+        gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+        gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
+        gl.bufferData(gl.ARRAY_BUFFER, this._stencilCoverScratch, gl.STREAM_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+
+      gl.bindVertexArray(null);
+      gl.disable(gl.STENCIL_TEST);
+      return;
+    }
+
     const vertexCount = this._packPolygonFills(commands, start, end, this._triScratch);
     if (vertexCount === 0) {
       return;

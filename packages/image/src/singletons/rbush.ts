@@ -1,5 +1,5 @@
 import { CustomRBush } from '../core/CustomRBush';
-import { getActiveEngineContext, registerSingletonSync } from '../core/EngineContext';
+import { getActiveEngineContext, registerFallbackRBushGetter, registerSingletonSync } from '../core/EngineContext';
 
 let fallbackRBush: CustomRBush | null = null;
 
@@ -11,6 +11,8 @@ function getFallbackRBush() {
 }
 
 let rbush: CustomRBush = getFallbackRBush();
+
+registerFallbackRBushGetter(() => rbush);
 
 registerSingletonSync((ctx) => {
   rbush = ctx?.rbush ?? getFallbackRBush();

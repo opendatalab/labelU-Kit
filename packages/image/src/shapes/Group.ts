@@ -3,7 +3,7 @@ import type { BBox } from 'rbush';
 
 import { EInternalEvent } from '../enums';
 import type { RBushItem } from '../core/CustomRBush';
-import { axis, eventEmitter, rbush } from '../singletons';
+import * as eventEmitter from '../singletons/eventEmitter';
 import type { PointStyle, AxisPoint } from './Point.shape';
 import { ShapeText } from './Text.shape';
 import type { AllShape } from './types';
@@ -11,7 +11,12 @@ import type { RectStyle } from './Rect.shape';
 import type { LineStyle } from './Line.shape';
 import type { PolygonStyle } from './Polygon.shape';
 import type { EngineContext } from '../core/EngineContext';
-import { getActiveEngineContext, runWithEngineContext } from '../core/EngineContext';
+import {
+  getActiveEngineContext,
+  getFallbackAxisInstance,
+  getFallbackRBushInstance,
+  runWithEngineContext,
+} from '../core/EngineContext';
 
 type Style = RectStyle | LineStyle | PolygonStyle | PointStyle;
 
@@ -100,7 +105,7 @@ export class Group<T extends AllShape = AllShape> {
   }
 
   public get bbox(): BBox {
-    const currentAxis = this._context?.axis ?? axis;
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
     const axisVer = currentAxis ? currentAxis.transformVersion : 0;
 
     if (this._cachedBBoxAxisVersion !== axisVer || this._cachedBBoxGeomVersion !== this._geomVersion) {
@@ -191,10 +196,12 @@ export class Group<T extends AllShape = AllShape> {
       };
     }
 
-    const targetRBush = this._context?.rbush ?? rbush;
-    targetRBush.updateMaxScreenPadding(this._screenPadding);
-    // 延迟到下一次查询前统一应用，避免高频坐标变化时逐条更新空间索引
-    targetRBush.queueUpdate(this._cachedRBush);
+    const targetRBush = this._context?.rbush ?? getFallbackRBushInstance();
+    if (targetRBush) {
+      targetRBush.updateMaxScreenPadding(this._screenPadding);
+      // 延迟到下一次查询前统一应用，避免高频坐标变化时逐条更新空间索引
+      targetRBush.queueUpdate(this._cachedRBush);
+    }
 
     return this;
   }
@@ -333,7 +340,7 @@ export class Group<T extends AllShape = AllShape> {
 
   public destroy() {
     if (this._cachedRBush) {
-      (this._context?.rbush ?? rbush).remove(this._cachedRBush);
+      (this._context?.rbush ?? getFallbackRBushInstance())?.remove(this._cachedRBush);
     }
 
     this._cachedRBush = null;
@@ -356,7 +363,7 @@ export class Group<T extends AllShape = AllShape> {
     this._shapes = [];
 
     if (this._cachedRBush) {
-      (this._context?.rbush ?? rbush).remove(this._cachedRBush);
+      (this._context?.rbush ?? getFallbackRBushInstance())?.remove(this._cachedRBush);
     }
 
     this._shapeMapping.clear();

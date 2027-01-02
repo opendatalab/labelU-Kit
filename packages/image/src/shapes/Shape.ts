@@ -2,11 +2,10 @@ import EventEmitter from 'eventemitter3';
 import type { BBox } from 'rbush';
 
 import type { RBushItem } from '../core/CustomRBush';
-import { rbush, axis } from '../singletons';
 import { EInternalEvent } from '../enums';
 import type { AxisPoint } from './Point.shape';
 import type { EngineContext } from '../core/EngineContext';
-import { getActiveEngineContext } from '../core/EngineContext';
+import { getActiveEngineContext, getFallbackAxisInstance, getFallbackRBushInstance } from '../core/EngineContext';
 
 type Coord = AxisPoint | AxisPoint[];
 type CoordinateChangeHandler = () => void;
@@ -261,7 +260,7 @@ export class Shape<Style> {
       return this._manualBBox;
     }
 
-    const currentAxis = this._context?.axis ?? axis;
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
     const axisVer = currentAxis ? currentAxis.transformVersion : 0;
 
     if (this._cachedBBoxAxisVersion !== axisVer || this._cachedBBoxGeomVersion !== this._geomVersion) {
@@ -317,7 +316,10 @@ export class Shape<Style> {
       };
     }
 
-    const targetRBush = this._context?.rbush ?? rbush;
+    const targetRBush = this._context?.rbush ?? getFallbackRBushInstance();
+    if (!targetRBush) {
+      return;
+    }
     targetRBush.updateMaxScreenPadding(this._screenPadding);
     // 延迟到下一次查询前统一应用，避免高频坐标变化时逐条更新空间索引
     targetRBush.queueUpdate(this._cachedRBush);
@@ -355,7 +357,7 @@ export class Shape<Style> {
   }
 
   public get dynamicCoordinate() {
-    const currentAxis = this._context?.axis ?? axis;
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
     const axisVer = currentAxis ? currentAxis.transformVersion : 0;
 
     if (this._cachedDynamicAxisVersion !== axisVer || this._cachedDynamicGeomVersion !== this._geomVersion) {
@@ -438,7 +440,7 @@ export class Shape<Style> {
   public destroy() {
     this._onCoordinateChangeHandlers = [];
     if (this._cachedRBush) {
-      (this._context?.rbush ?? rbush).remove(this._cachedRBush);
+      (this._context?.rbush ?? getFallbackRBushInstance())?.remove(this._cachedRBush);
     }
     this._event.removeAllListeners();
     this._cachedRBush = null;
@@ -450,7 +452,7 @@ export class Shape<Style> {
     if (nextPad !== this._screenPadding) {
       this._screenPadding = nextPad;
       this._cachedBBoxAxisVersion = -1;
-      (this._context?.rbush ?? rbush)?.updateMaxScreenPadding(nextPad);
+      (this._context?.rbush ?? getFallbackRBushInstance())?.updateMaxScreenPadding(nextPad);
     }
     this._context?.markDirty({ static: true, draft: true });
   }

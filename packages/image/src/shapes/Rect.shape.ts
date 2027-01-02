@@ -2,7 +2,7 @@ import cloneDeep from 'lodash.clonedeep';
 import type { BBox } from 'rbush';
 
 import { DEFAULT_LABEL_COLOR } from '../constant';
-import { axis } from '../singletons';
+import { getFallbackAxisInstance } from '../core/EngineContext';
 import type { AxisPoint } from './Point.shape';
 import { Shape } from './Shape';
 
@@ -109,12 +109,12 @@ export class Rect extends Shape<RectStyle> {
   }
 
   public get dynamicHeight() {
-    const currentAxis = this._context?.axis ?? axis;
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
     return this._height * (currentAxis?.scale ?? 1);
   }
 
   public get dynamicWidth() {
-    const currentAxis = this._context?.axis ?? axis;
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
     return this._width * (currentAxis?.scale ?? 1);
   }
 

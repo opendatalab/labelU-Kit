@@ -1,9 +1,11 @@
 import { config } from '@/singletons/annotationConfig';
 
 import { EInternalEvent } from '../enums';
-import { axis, eventEmitter, rbush } from '../singletons';
+import { axis } from '../singletons/axis';
+import * as eventEmitter from '../singletons/eventEmitter';
+import { rbush } from '../singletons/rbush';
 import type { AnnotationShape, AnnotationTool, GroupInAnnotation, ToolName } from '../interface';
-import { Group } from '../shapes';
+import { Group } from '../shapes/Group';
 import type { EngineContext } from './EngineContext';
 import { getActiveEngineContext, runWithEngineContext } from './EngineContext';
 
@@ -322,10 +324,9 @@ export class Monitor {
     }
 
     const { hoveredGroup, hoveredShape } = this;
-    const currentAxis = this._context?.axis ?? axis;
     const currentRBush = this._context?.rbush ?? rbush;
     const rbushItems = currentRBush.scanCanvasObject({ x: e.offsetX, y: e.offsetY });
-    let maxOrder = -1;
+    let maxOrder = -Infinity;
     let maxOrderGroup: any | null = null;
     let topGroup: any | null = null;
 
@@ -365,7 +366,8 @@ export class Monitor {
 
     // 向group发送鼠标悬浮事件
     if (lastGroup) {
-      const groupChanged = !hoveredGroup || hoveredGroup.id !== lastGroup.id;
+      // 使用对象引用比较：Draft 与归档后的 Annotation 共享同一 id，但属于不同 Group 实例
+      const groupChanged = hoveredGroup !== lastGroup;
       if (groupChanged) {
         if (hoveredGroup) {
           // 向上一次hover的group发送鼠标离开事件，避免多个group同时hover
@@ -382,11 +384,11 @@ export class Monitor {
         if (shape instanceof Group) {
           shape.reverseEach((innerShape: any) => {
             if (innerShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-              if (!this.hoveredShape || this.hoveredShape.id !== innerShape.id) {
+              if (this.hoveredShape !== innerShape) {
                 innerShape.emit(EInternalEvent.ShapeOver, e, innerShape);
               }
 
-              if (hoveredShape && hoveredShape.id !== innerShape.id) {
+              if (hoveredShape && hoveredShape !== innerShape) {
                 hoveredShape.emit(EInternalEvent.ShapeOut, e, hoveredShape);
               }
 
@@ -397,7 +399,7 @@ export class Monitor {
           });
           return false;
         } else if (shape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
-          if (!this.hoveredShape || this.hoveredShape.id !== shape.id) {
+          if (this.hoveredShape !== shape) {
             shape.emit(EInternalEvent.ShapeOver, e, shape);
           }
 
@@ -407,7 +409,7 @@ export class Monitor {
         }
       });
 
-      if (oldHoveredShape && oldHoveredShape.id !== this.hoveredShape?.id) {
+      if (oldHoveredShape && oldHoveredShape !== this.hoveredShape) {
         oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
       }
 
@@ -422,13 +424,13 @@ export class Monitor {
         this.hoveredGroup = null;
       }
 
-      if (this.hoveredShape && (!oldHoveredShape || oldHoveredShape.id !== this.hoveredShape.id)) {
+      if (this.hoveredShape && oldHoveredShape !== this.hoveredShape) {
         this.hoveredShape.emit(EInternalEvent.ShapeOver, e, this.hoveredShape);
       }
 
       if (oldHoveredShape && !oldHoveredShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
         oldHoveredShape.emit(EInternalEvent.ShapeOut, e, oldHoveredShape);
-        if (this.hoveredShape?.id === oldHoveredShape.id) {
+        if (this.hoveredShape === oldHoveredShape) {
           this.hoveredShape = null;
         }
       }
@@ -437,7 +439,6 @@ export class Monitor {
         currentRBush.nearestPoint.destroy();
         currentRBush.nearestPoint = null;
       }
-      void currentAxis;
     }
   };
 
@@ -477,7 +478,7 @@ export class Monitor {
       this.selectedAnnotationId = hoveredGroup.id;
     }
 
-    eventEmitter.emit('rightClick', e, hoveredGroup?.id);
+    this._emitter.emit('rightClick', e, hoveredGroup?.id);
   };
 
   public setSelectedAnnotationId(id: string | null) {

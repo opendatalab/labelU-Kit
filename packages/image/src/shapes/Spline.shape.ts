@@ -3,7 +3,7 @@ import cloneDeep from 'lodash.clonedeep';
 import { Shape } from './Shape';
 import type { AxisPoint } from './Point.shape';
 import type { LineParams, LineStyle } from './Line.shape';
-import { axis } from '../singletons';
+import { getFallbackAxisInstance } from '../core/EngineContext';
 import { DEFAULT_LABEL_COLOR } from '../constant';
 
 export interface CurveParams extends LineParams {
@@ -98,7 +98,7 @@ export class Spline extends Shape<LineStyle> {
   }
 
   public get dynamicControlPoints() {
-    const currentAxis = this._context?.axis ?? axis;
+    const currentAxis = this._context?.axis ?? getFallbackAxisInstance();
     const axisVer = currentAxis ? currentAxis.transformVersion : 0;
 
     if (this._cachedCtrlAxisVersion !== axisVer || this._cachedCtrlGeomVersion !== this._geomVersion) {

@@ -43,6 +43,25 @@ const _contextStack: EngineContext[] = [];
 let _lastActiveContext: EngineContext | null = null;
 const _syncListeners: Set<SingletonSyncListener> = new Set();
 
+let _fallbackRBushGetter: (() => CustomRBush | null) | null = null;
+let _fallbackAxisGetter: (() => Axis | null) | null = null;
+
+export function registerFallbackRBushGetter(getter: () => CustomRBush | null) {
+  _fallbackRBushGetter = getter;
+}
+
+export function getFallbackRBushInstance(): CustomRBush | null {
+  return _fallbackRBushGetter ? _fallbackRBushGetter() : null;
+}
+
+export function registerFallbackAxisGetter(getter: () => Axis | null) {
+  _fallbackAxisGetter = getter;
+}
+
+export function getFallbackAxisInstance(): Axis | null {
+  return _fallbackAxisGetter ? _fallbackAxisGetter() : null;
+}
+
 export function registerSingletonSync(listener: SingletonSyncListener): () => void {
   _syncListeners.add(listener);
   return () => {

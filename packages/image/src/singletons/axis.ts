@@ -1,8 +1,10 @@
 import type { AxisParams } from '../core/Axis';
 import { Axis } from '../core/Axis';
-import { getActiveEngineContext, registerSingletonSync } from '../core/EngineContext';
+import { getActiveEngineContext, registerFallbackAxisGetter, registerSingletonSync } from '../core/EngineContext';
 
 let axis: Axis | null = null;
+
+registerFallbackAxisGetter(() => axis);
 
 registerSingletonSync((ctx) => {
   axis = ctx?.axis ?? null;

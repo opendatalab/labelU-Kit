@@ -4,10 +4,14 @@ import RBush from 'rbush';
 import uid from '@/utils/uid';
 import type { AllShape } from '@/shapes/types';
 
-import type { AxisPoint, Shape } from '../shapes';
-import { Line, Point, ShapeText } from '../shapes';
+import type { AxisPoint } from '../shapes/Point.shape';
+import { Point } from '../shapes/Point.shape';
+import type { Shape } from '../shapes/Shape';
+import { Line } from '../shapes/Line.shape';
+import { ShapeText } from '../shapes/Text.shape';
 import type { Group } from '../shapes/Group';
-import { axis, eventEmitter } from '../singletons';
+import { axis } from '../singletons/axis';
+import * as eventEmitter from '../singletons/eventEmitter';
 import type { EngineContext } from './EngineContext';
 import { getActiveEngineContext } from './EngineContext';
 import { EInternalEvent } from '../enums';
@@ -34,6 +38,13 @@ export class CustomRBush extends RBush<RBushItem> {
    * 从而在平移与缩放期间零重建、零更新 R-Tree。
    */
   private _maxScreenPadding = 0;
+
+  /**
+   * 标记当前是否处于底层 RBush.prototype.remove() 调用中：
+   * RBush 删除最后一个节点时内部会回调 this.clear() 重置树结构，
+   * 此时绝不能清空尚未 flush 的 _pendingUpdates 与 _mapping（否则归档/选中唯一标注会丢失空间索引）。
+   */
+  private _isInternalTreeOp = false;
 
   /**
    * 待应用的包围盒更新队列
@@ -84,14 +95,21 @@ export class CustomRBush extends RBush<RBushItem> {
   public remove(item: RBushItem, _equals?: ((a: RBushItem, b: RBushItem) => boolean) | undefined): RBush<RBushItem> {
     const { _group, _shape } = item;
 
-    this._mapping.delete(item.id);
+    if (this._mapping.get(item.id) === item) {
+      this._mapping.delete(item.id);
+    }
     this._pendingUpdates.delete(item);
 
     if (_group && _shape) {
       _group.remove(_shape as AllShape);
     }
 
-    super.remove(item);
+    this._isInternalTreeOp = true;
+    try {
+      super.remove(item);
+    } finally {
+      this._isInternalTreeOp = false;
+    }
 
     return this;
   }
@@ -147,12 +165,22 @@ export class CustomRBush extends RBush<RBushItem> {
       pending.forEach((item) => union.add(item));
       pending.forEach(applyBBox);
 
-      super.clear();
+      this._isInternalTreeOp = true;
+      try {
+        super.clear();
+      } finally {
+        this._isInternalTreeOp = false;
+      }
       super.load(Array.from(union));
     } else {
       pending.forEach((item) => {
         // item 未入过树时 remove 是安全的空操作
-        super.remove(item);
+        this._isInternalTreeOp = true;
+        try {
+          super.remove(item);
+        } finally {
+          this._isInternalTreeOp = false;
+        }
         applyBBox(item);
         super.insert(item);
       });
@@ -178,10 +206,13 @@ export class CustomRBush extends RBush<RBushItem> {
   }
 
   public clear(): RBush<RBushItem> {
-    // RBush 基类构造函数会调用 clear()，此时子类字段尚未初始化
-    this._pendingUpdates?.clear();
-    this._mapping?.clear();
-    this._maxScreenPadding = 0;
+    // RBush 基类构造函数以及 super.remove() 删空最后一个节点时均会回调 this.clear()；
+    // 内部树结构操作触发时不清空尚未 flush 的 _pendingUpdates 与 _mapping
+    if (!this._isInternalTreeOp) {
+      this._pendingUpdates?.clear();
+      this._mapping?.clear();
+      this._maxScreenPadding = 0;
+    }
 
     return super.clear();
   }
