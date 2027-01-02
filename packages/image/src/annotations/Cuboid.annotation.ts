@@ -2,7 +2,6 @@ import Color from 'color';
 import type { ILabel } from '@labelu/interface';
 
 import uid from '@/utils/uid';
-import { DomPortal } from '@/core/DomPortal';
 
 import type { BasicImageAnnotation } from '../interface';
 import type { AnnotationParams } from './Annotation';
@@ -13,6 +12,7 @@ import { Polygon, type AxisPoint, type Group } from '../shapes';
 import { EInternalEvent } from '../enums';
 import { eventEmitter } from '../singletons';
 import { LabelBase } from './Label.base';
+import { getActiveEngineContext } from '../core/EngineContext';
 
 export interface CuboidVertex {
   tl: AxisPoint;
@@ -61,14 +61,24 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
+
+  private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
 
   static buildLabelMapping(labels: ILabel[]) {
-    AnnotationCuboid.labelStatic = new LabelBase(labels);
+    const base = new LabelBase(labels);
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.setLabelBase('cuboid', base);
+    } else {
+      AnnotationCuboid._fallbackLabelStatic = base;
+    }
   }
 
-  static labelStatic: LabelBase;
+  static get labelStatic(): LabelBase {
+    return getActiveEngineContext()?.getLabelBase('cuboid') ?? AnnotationCuboid._fallbackLabelStatic;
+  }
 
   /**
    * 生成立体框正面的四个点坐标
@@ -231,43 +241,50 @@ export class AnnotationCuboid extends Annotation<CuboidData, CuboidStyle> {
 
     const backShape = group.shapes[2];
     const frontShape = group.shapes[1];
-    this.doms.push(
-      new DomPortal({
-        content: this.generateLabelDom(labelText),
-        getPosition: (shape, container) => ({
-          x: shape.dynamicCoordinate[0].x,
-          y: shape.dynamicCoordinate[0].y - container.clientHeight,
-        }),
-        order: data.order,
-        preventPointerEvents: true,
-        bindShape: backShape,
-        style: {
-          display: visible ? 'block' : 'none',
-        },
+    this.textLabels.push({
+      id: `${data.id}-label`,
+      text: this.formatLabelText(labelText),
+      backgroundColor: this.labelColor,
+      textColor: '#fff',
+      fontSize: 12,
+      paddingX: 3,
+      paddingY: 1,
+      opacity: visible ? 1 : 0,
+      visible,
+      order: data.order,
+      onTop: false,
+      bindShape: backShape,
+      getPosition: (shape, size) => ({
+        x: shape.dynamicCoordinate[0].x,
+        y: shape.dynamicCoordinate[0].y - size.height,
       }),
-    );
+    });
 
     if (attributesText) {
-      this.doms.push(
-        new DomPortal({
-          content: this.generateAttributeDom(attributesText),
-          getPosition: (shape) => ({
-            x: shape.dynamicCoordinate[3].x,
-            y: shape.dynamicCoordinate[3].y + 5,
-          }),
-          order: data.order,
-          preventPointerEvents: true,
-          bindShape: frontShape,
-          style: {
-            display: visible ? 'block' : 'none',
-          },
+      this.textLabels.push({
+        id: `${data.id}-attr`,
+        text: attributesText,
+        backgroundColor: this.labelColor,
+        textColor: '#fff',
+        fontSize: 12,
+        maxWidth: 192,
+        paddingX: 3,
+        paddingY: 1,
+        opacity: visible ? 1 : 0,
+        visible,
+        order: data.order,
+        onTop: false,
+        bindShape: frontShape,
+        getPosition: (shape) => ({
+          x: shape.dynamicCoordinate[3].x,
+          y: shape.dynamicCoordinate[3].y + 5,
         }),
-      );
+      });
     }
   }
 
   public destroy(): void {
     super.destroy();
-    eventEmitter.off(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

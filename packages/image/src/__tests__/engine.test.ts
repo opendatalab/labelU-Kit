@@ -1,0 +1,624 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { Annotator } from '../Annotator';
+import { BackgroundRenderer } from '../core/BackgroundRenderer';
+import {
+  computeArrowTriangle,
+  tessellateClosedSpline,
+  tessellateCubicBezier,
+  triangulatePolygon,
+} from '../renderer/geometry.util';
+import { TextAtlas } from '../renderer/TextAtlas';
+
+function createMock2DContext() {
+  return {
+    imageSmoothingEnabled: false,
+    font: '',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineJoin: 'round',
+    lineCap: 'round',
+    globalAlpha: 1,
+    textBaseline: 'alphabetic',
+    textAlign: 'left',
+    filter: 'none',
+    save: vi.fn(),
+    restore: vi.fn(),
+    scale: vi.fn(),
+    translate: vi.fn(),
+    rotate: vi.fn(),
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    rect: vi.fn(),
+    arc: vi.fn(),
+    clip: vi.fn(),
+    stroke: vi.fn(),
+    fill: vi.fn(),
+    setLineDash: vi.fn(),
+    drawImage: vi.fn(),
+    fillText: vi.fn(),
+    strokeText: vi.fn(),
+    bezierCurveTo: vi.fn(),
+    measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
+  };
+}
+
+function createMockWebGL2Context(options?: { throwOnImageUpload?: boolean; maxTextureSize?: number }) {
+  let idCounter = 1;
+  const calls: Record<string, number> = {};
+  const track = (name: string) => {
+    calls[name] = (calls[name] ?? 0) + 1;
+  };
+
+  const gl: Record<string, any> = {
+    _calls: calls,
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    ARRAY_BUFFER: 0x8892,
+    STATIC_DRAW: 0x88e4,
+    STREAM_DRAW: 0x88e0,
+    FLOAT: 0x1406,
+    TRIANGLES: 0x0004,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    LINEAR_MIPMAP_LINEAR: 0x2703,
+    NEAREST: 0x2600,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    BLEND: 0x0be2,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    COLOR_BUFFER_BIT: 0x4000,
+    MAX_TEXTURE_SIZE: 0x0d33,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    UNPACK_ROW_LENGTH: 0x0cf2,
+    UNPACK_SKIP_PIXELS: 0x0cf4,
+    UNPACK_SKIP_ROWS: 0x0cf3,
+
+    getParameter: vi.fn((param: number) => {
+      if (param === 0x0d33) {
+        return options?.maxTextureSize ?? 4096;
+      }
+      return 0;
+    }),
+    createShader: vi.fn(() => ({ id: idCounter++ })),
+    shaderSource: vi.fn(),
+    compileShader: vi.fn(),
+    getShaderParameter: vi.fn(() => true),
+    getShaderInfoLog: vi.fn(() => ''),
+    deleteShader: vi.fn(),
+    createProgram: vi.fn(() => ({ id: idCounter++ })),
+    attachShader: vi.fn(),
+    linkProgram: vi.fn(),
+    getProgramParameter: vi.fn(() => true),
+    getProgramInfoLog: vi.fn(() => ''),
+    deleteProgram: vi.fn(),
+    getUniformLocation: vi.fn((_p: any, name: string) => ({ name })),
+    createVertexArray: vi.fn(() => ({ id: idCounter++ })),
+    bindVertexArray: vi.fn(),
+    deleteVertexArray: vi.fn(),
+    createBuffer: vi.fn(() => ({ id: idCounter++ })),
+    bindBuffer: vi.fn(),
+    bufferData: vi.fn(),
+    deleteBuffer: vi.fn(),
+    enableVertexAttribArray: vi.fn(),
+    vertexAttribPointer: vi.fn(),
+    vertexAttribDivisor: vi.fn(),
+    createTexture: vi.fn(() => ({ id: idCounter++ })),
+    bindTexture: vi.fn(),
+    deleteTexture: vi.fn(),
+    activeTexture: vi.fn(),
+    texParameteri: vi.fn(),
+    pixelStorei: vi.fn(),
+    generateMipmap: vi.fn(),
+    texImage2D: vi.fn((...args: any[]) => {
+      track('texImage2D');
+      const source = args[args.length - 1];
+      if (options?.throwOnImageUpload && source instanceof HTMLImageElement) {
+        throw new DOMException('Tainted canvases may not be exported', 'SecurityError');
+      }
+    }),
+    texSubImage2D: vi.fn(() => track('texSubImage2D')),
+    viewport: vi.fn(),
+    clearColor: vi.fn(),
+    clear: vi.fn(() => track('clear')),
+    enable: vi.fn(),
+    blendFunc: vi.fn(),
+    blendFuncSeparate: vi.fn(),
+    useProgram: vi.fn(),
+    uniform1f: vi.fn(),
+    uniform2f: vi.fn(),
+    uniform1i: vi.fn(),
+    drawArrays: vi.fn(() => track('drawArrays')),
+    drawArraysInstanced: vi.fn(() => track('drawArraysInstanced')),
+  };
+
+  return gl;
+}
+
+describe('geometry.util', () => {
+  it('triangulates concave polygons and caches indices', () => {
+    // 凹 L 形多边形（6 顶点 -> 4 个三角形 -> 12 个索引）
+    const lShape = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 40 },
+      { x: 40, y: 40 },
+      { x: 40, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    const indices1 = triangulatePolygon(lShape, 'poly-L');
+    const indices2 = triangulatePolygon(lShape, 'poly-L');
+
+    expect(indices1).toHaveLength(12);
+    expect(indices2).toBe(indices1); // 命中缓存
+  });
+
+  it('adaptively tessellates cubic bezier & closed splines and builds arrow triangles', () => {
+    const pts = tessellateCubicBezier({ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 100, y: 100 }, { x: 100, y: 0 }, 0.5);
+    expect(pts.length).toBeGreaterThan(4);
+    expect(pts[0]).toEqual({ x: 0, y: 0 });
+    expect(pts[pts.length - 1]).toEqual({ x: 100, y: 0 });
+
+    const closed = tessellateClosedSpline(
+      [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 50, y: 100 },
+      ],
+      [
+        { x: 30, y: -20 },
+        { x: 70, y: -20 },
+        { x: 110, y: 50 },
+        { x: 80, y: 90 },
+        { x: 20, y: 90 },
+        { x: -10, y: 50 },
+      ],
+    );
+    expect(closed.length).toBeGreaterThan(6);
+
+    const arrow = computeArrowTriangle({ x: 0, y: 0 }, { x: 100, y: 0 }, 15, Math.PI / 6);
+    expect(arrow).not.toBeNull();
+    expect(arrow![0]).toEqual({ x: 100, y: 0 });
+  });
+});
+
+describe('TextAtlas', () => {
+  const originalGetContext = HTMLCanvasElement.prototype.getContext;
+
+  beforeEach(() => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => createMock2DContext()) as any;
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+  });
+
+  it('packs labels, reuses cache entries, handles multiline wrapping, DPR changes, and LRU eviction', () => {
+    const atlas = new TextAtlas({ pageSize: 128, maxPages: 2, dpr: 1 });
+    atlas.beginFrame();
+
+    const e1 = atlas.getOrCreate({ text: '1 汽车', backgroundColor: '#ff0000' });
+    const e1Again = atlas.getOrCreate({ text: '1 汽车', backgroundColor: '#ff0000' });
+    expect(e1).not.toBeNull();
+    expect(e1Again).toBe(e1);
+    expect(atlas.entryCount).toBe(1);
+
+    // 多行超宽自动换行
+    const multi = atlas.getOrCreate({
+      text: '属性名: 这是一段非常长的中文属性描述需要自动折行显示',
+      backgroundColor: '#00aa00',
+      maxWidth: 80,
+    });
+    expect(multi).not.toBeNull();
+    expect(multi!.logicalHeight).toBeGreaterThan(e1!.logicalHeight);
+
+    // DPR 切换后清空重建
+    expect(atlas.setDpr(2)).toBe(true);
+    expect(atlas.entryCount).toBe(0);
+
+    // 塞满 2 页后触发 LRU 淘汰，页数不超过 maxPages
+    for (let i = 0; i < 40; i++) {
+      atlas.beginFrame();
+      atlas.getOrCreate({ text: `标签_${i}`, backgroundColor: '#123456' });
+    }
+    expect(atlas.pages.length).toBeLessThanOrEqual(2);
+    atlas.destroy();
+  });
+});
+
+describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => {
+  const originalGetContext = HTMLCanvasElement.prototype.getContext;
+  let mockGlInstances: Array<ReturnType<typeof createMockWebGL2Context>> = [];
+  let webglAvailable = true;
+  let throwOnImageUpload = false;
+
+  beforeEach(() => {
+    mockGlInstances = [];
+    webglAvailable = true;
+    throwOnImageUpload = false;
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (type: string) {
+      if (type === 'webgl2') {
+        if (!webglAvailable) {
+          return null;
+        }
+        const gl = createMockWebGL2Context({ throwOnImageUpload });
+        mockGlInstances.push(gl);
+        return gl;
+      }
+      if (type === '2d') {
+        return createMock2DContext();
+      }
+      return null;
+    }) as any;
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  function makeContainer() {
+    const div = document.createElement('div');
+    document.body.appendChild(div);
+    return div;
+  }
+
+  it('isolates two concurrent Annotator instances completely (context, rbush, events, styles, labels)', () => {
+    const containerA = makeContainer();
+    const containerB = makeContainer();
+
+    const engineA = new Annotator({
+      container: containerA,
+      width: 600,
+      height: 400,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '红车', value: 'car', color: '#ff0000' }] } as any,
+    });
+
+    const engineB = new Annotator({
+      container: containerB,
+      width: 600,
+      height: 400,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '蓝车', value: 'car', color: '#0000ff' }] } as any,
+    });
+
+    expect(engineA.context).not.toBe(engineB.context);
+    expect(engineA.context.rbush).not.toBe(engineB.context.rbush);
+    expect(engineA.context.axis).not.toBe(engineB.context.axis);
+    expect(engineA.context.monitor).not.toBe(engineB.context.monitor);
+    expect(engineA.context.labelBases.rect?.getLabelColor('car')).toBe('#ff0000');
+    expect(engineB.context.labelBases.rect?.getLabelColor('car')).toBe('#0000ff');
+
+    // 样式隔离
+    engineA.strokeWidth = 5;
+    expect(engineA.context.strokeWidth).toBe(5);
+    expect(engineB.context.strokeWidth).toBe(2);
+
+    // 事件隔离
+    const onLoadA = vi.fn();
+    const onLoadB = vi.fn();
+    engineA.on('load', onLoadA);
+    engineB.on('load', onLoadB);
+
+    engineA.loadData('rect', [{ id: 'a1', order: 1, x: 10, y: 10, width: 50, height: 50, label: 'car' }]);
+    expect(onLoadA).toHaveBeenCalledTimes(1);
+    expect(onLoadB).not.toHaveBeenCalled();
+    expect(engineA.getDataByTool().rect).toHaveLength(1);
+    expect(engineB.getDataByTool().rect).toHaveLength(0);
+
+    // 销毁 A 不影响 B
+    engineA.destroy();
+    engineB.loadData('rect', [{ id: 'b1', order: 1, x: 20, y: 20, width: 40, height: 40, label: 'car' }]);
+    expect(onLoadB).toHaveBeenCalledTimes(1);
+    expect(engineB.getDataByTool().rect).toHaveLength(1);
+
+    engineB.destroy();
+  });
+
+  it('prefers WebGL2, renders shapes & text labels via instancing with ZERO read-only DomPortal divs', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      showOrder: true,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '汽车', value: 'car', color: '#ff0000' }] } as any,
+      polygon: { labels: [{ key: '道路', value: 'road', color: '#00ff00' }] } as any,
+      point: { labels: [{ key: '关键点', value: 'kp', color: '#0000ff' }] } as any,
+      line: { labels: [{ key: '车道线', value: 'lane', color: '#ffaa00' }] } as any,
+    });
+
+    expect(engine.backendType).toBe('webgl2');
+    // 统一单 <canvas>
+    expect(container.querySelectorAll('canvas').length).toBe(1);
+
+    engine.loadData('rect', [
+      { id: 'r1', order: 1, x: 10, y: 20, width: 100, height: 60, label: 'car', attributes: { note: '轿车' } },
+      { id: 'r2', order: 2, x: 150, y: 30, width: 80, height: 50, label: 'car' },
+    ]);
+    engine.loadData('polygon', [
+      {
+        id: 'p1',
+        order: 3,
+        type: 'line',
+        label: 'road',
+        points: [
+          { id: 'v1', x: 10, y: 100 },
+          { id: 'v2', x: 120, y: 100 },
+          { id: 'v3', x: 80, y: 180 },
+        ],
+      },
+    ]);
+    engine.loadData('point', [{ id: 'pt1', order: 4, x: 200, y: 200, label: 'kp' }]);
+    engine.loadData('line', [
+      {
+        id: 'l1',
+        order: 5,
+        type: 'line',
+        label: 'lane',
+        points: [
+          { id: 'lv1', x: 300, y: 50 },
+          { id: 'lv2', x: 400, y: 120 },
+        ],
+      },
+    ]);
+
+    // 关键验证：所有只读标签和属性文本均纳入 WebGL2 TextAtlas，不创建任何 DomPortal div！
+    expect(container.querySelectorAll('div').length).toBe(0);
+
+    const gl = mockGlInstances[0];
+    expect(gl._calls.drawArraysInstanced).toBeGreaterThan(0);
+    expect(gl._calls.drawArrays).toBeGreaterThan(0);
+    expect(gl._calls.texImage2D).toBeGreaterThan(0);
+
+    // 模拟 webglcontextlost & webglcontextrestored 自动恢复
+    const lostEvent = new Event('webglcontextlost', { cancelable: true });
+    engine.renderer!.canvas.dispatchEvent(lostEvent);
+    expect(lostEvent.defaultPrevented).toBe(true);
+
+    const clearBeforeRestore = gl._calls.clear;
+    engine.renderer!.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(gl._calls.clear).toBeGreaterThan(clearBeforeRestore);
+
+    engine.destroy();
+  });
+
+  it('auto-falls back to Canvas2D when WebGL2 is unavailable or image lacks CORS', async () => {
+    // Case 1: WebGL2 不可用 -> 启动直接降级 Canvas2D
+    webglAvailable = false;
+    const c1 = makeContainer();
+    const e1 = new Annotator({
+      container: c1,
+      width: 400,
+      height: 300,
+      image: { url: '', rotate: 0 },
+    });
+    expect(e1.backendType).toBe('canvas2d');
+    e1.destroy();
+
+    // Case 2: WebGL2 可用，但图片服务端拒绝 CORS -> 自动无 CORS 重试并热降级到 Canvas2D
+    webglAvailable = true;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const createImageSpy = vi
+      .spyOn(BackgroundRenderer, 'createImage')
+      .mockImplementation((_url: string, withCors?: boolean) => {
+        if (withCors) {
+          return Promise.reject(new Error('CORS blocked'));
+        }
+        const img = new Image();
+        Object.defineProperty(img, 'width', { value: 640 });
+        Object.defineProperty(img, 'height', { value: 480 });
+        return Promise.resolve(img);
+      });
+
+    const c2 = makeContainer();
+    const e2 = new Annotator({
+      container: c2,
+      width: 640,
+      height: 480,
+      image: { url: '', rotate: 0 },
+    });
+
+    expect(e2.backendType).toBe('webgl2');
+    await e2.loadImage('https://no-cors.example.com/photo.jpg');
+
+    expect(e2.backendType).toBe('canvas2d');
+    expect(createImageSpy).toHaveBeenCalledWith('https://no-cors.example.com/photo.jpg', true);
+    expect(createImageSpy).toHaveBeenCalledWith('https://no-cors.example.com/photo.jpg', false);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(c2.querySelectorAll('canvas').length).toBe(1);
+
+    e2.destroy();
+  });
+
+  it('respects explicit renderer: "canvas2d" option', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 400,
+      height: 300,
+      renderer: 'canvas2d',
+      image: { url: '', rotate: 0 },
+    });
+
+    expect(engine.backendType).toBe('canvas2d');
+    expect(mockGlInstances).toHaveLength(0);
+    engine.destroy();
+  });
+
+  it('tiles oversized images exceeding MAX_TEXTURE_SIZE in WebGL2', async () => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (type: string) {
+      if (type === 'webgl2') {
+        const gl = createMockWebGL2Context({ maxTextureSize: 512 });
+        mockGlInstances.push(gl);
+        return gl;
+      }
+      if (type === '2d') {
+        return createMock2DContext();
+      }
+      return null;
+    }) as any;
+
+    vi.spyOn(BackgroundRenderer, 'createImage').mockImplementation(() => {
+      const img = new Image();
+      Object.defineProperty(img, 'width', { value: 1200 });
+      Object.defineProperty(img, 'height', { value: 800 });
+      Object.defineProperty(img, 'naturalWidth', { value: 1200 });
+      Object.defineProperty(img, 'naturalHeight', { value: 800 });
+      return Promise.resolve(img);
+    });
+
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 600,
+      height: 400,
+      image: { url: '', rotate: 0 },
+    });
+
+    await engine.loadImage('https://cors-ok.example.com/huge.jpg');
+    expect(engine.backendType).toBe('webgl2');
+
+    // 1200x800 with maxTextureSize=512 -> ceil(1200/512) * ceil(800/512) = 3 * 2 = 6 tiles
+    const gl = mockGlInstances[0];
+    expect(gl._calls.texImage2D).toBeGreaterThanOrEqual(6);
+    expect(gl._calls.drawArrays).toBeGreaterThanOrEqual(6);
+
+    engine.destroy();
+  });
+
+  it('downgrades to Canvas2D on WebGL2 SecurityError and migrates Monitor canvas listeners', async () => {
+    throwOnImageUpload = true;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(BackgroundRenderer, 'createImage').mockImplementation(() => {
+      const img = new Image();
+      Object.defineProperty(img, 'width', { value: 400 });
+      Object.defineProperty(img, 'height', { value: 300 });
+      return Promise.resolve(img);
+    });
+
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 400,
+      height: 300,
+      image: { url: '', rotate: 0 },
+    });
+
+    expect(engine.backendType).toBe('webgl2');
+    const oldCanvas = engine.renderer!.canvas;
+
+    await engine.loadImage('https://tainted.example.com/img.png');
+    expect(engine.backendType).toBe('canvas2d');
+    expect(warnSpy).toHaveBeenCalled();
+
+    const newCanvas = engine.renderer!.canvas;
+    expect(newCanvas).not.toBe(oldCanvas);
+
+    // 验证 Monitor 事件已无缝迁移到降级后的 Canvas2D 画布
+    const onMouseUp = vi.fn();
+    engine.on('mouseup', onMouseUp);
+    newCanvas.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    expect(onMouseUp).toHaveBeenCalledTimes(1);
+
+    engine.destroy();
+  });
+
+  it('renders relation rotated text labels, cuboid, spline, and handles visibility toggles cleanly', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      showOrder: true,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '实体', value: 'entity', color: '#1b67ff' }] } as any,
+      cuboid: { labels: [{ key: '车辆', value: 'box3d', color: '#00cc88' }] } as any,
+      line: { labels: [{ key: '曲线', value: 'curve', color: '#ff6600' }] } as any,
+      relation: { labels: [{ key: '属于', value: 'belongs', color: '#9933ff' }] } as any,
+    });
+
+    engine.loadData('rect', [
+      { id: 'e1', order: 1, x: 50, y: 50, width: 80, height: 60, label: 'entity' },
+      { id: 'e2', order: 2, x: 300, y: 200, width: 80, height: 60, label: 'entity' },
+    ]);
+    engine.loadData('relation', [
+      {
+        id: 'rel1',
+        order: 3,
+        sourceId: 'e1',
+        targetId: 'e2',
+        label: 'belongs',
+        attributes: { confidence: '高' },
+      },
+    ]);
+    engine.loadData('cuboid', [
+      {
+        id: 'c1',
+        order: 4,
+        direction: 'front',
+        label: 'box3d',
+        front: {
+          tl: { x: 400, y: 100 },
+          tr: { x: 500, y: 100 },
+          br: { x: 500, y: 200 },
+          bl: { x: 400, y: 200 },
+        },
+        back: {
+          tl: { x: 430, y: 70 },
+          tr: { x: 530, y: 70 },
+          br: { x: 530, y: 170 },
+          bl: { x: 430, y: 170 },
+        },
+      },
+    ]);
+    engine.loadData('line', [
+      {
+        id: 'sp1',
+        order: 5,
+        type: 'spline',
+        label: 'curve',
+        points: [
+          { id: 's1', x: 100, y: 300 },
+          { id: 's2', x: 250, y: 350 },
+        ],
+        controlPoints: [
+          { x: 150, y: 250 },
+          { x: 200, y: 400 },
+        ],
+      },
+    ]);
+
+    expect(container.querySelectorAll('div').length).toBe(0);
+
+    // 切换可见性应同步隐藏 textLabels
+    engine.toggleAnnotationsVisibility('rect', ['e1'], false);
+    const rectAnn = engine.toolMap.get('rect')?.drawing?.get('e1');
+    expect(rectAnn?.textLabels.every((l) => !l.visible && l.opacity === 0)).toBe(true);
+
+    engine.toggleAnnotationsVisibility('rect', ['e1'], true);
+    expect(rectAnn?.textLabels.every((l) => l.visible && l.opacity === 1)).toBe(true);
+
+    engine.destroy();
+  });
+});

@@ -1,6 +1,8 @@
 import { EInternalEvent } from '../enums';
 import { axis, eventEmitter } from '../singletons';
 import type { AllShape } from '../shapes/types';
+import type { EngineContext } from './EngineContext';
+import { getActiveEngineContext } from './EngineContext';
 
 interface DomPortalPosition {
   x: number;
@@ -32,9 +34,11 @@ export class DomPortal {
 
   private _rotate: number = 0;
 
+  private _context: EngineContext | null = getActiveEngineContext();
+
   private _preventPointerEvents: boolean = false;
 
-  private _container: HTMLElement = axis!.renderer!.canvas.parentElement!;
+  private _container: HTMLElement = (this._context?.axis ?? axis)!.renderer!.canvas.parentElement!;
 
   private _wrapper: HTMLElement = document.createElement('div');
 
@@ -82,8 +86,9 @@ export class DomPortal {
     };
 
     if (bindShape) {
-      eventEmitter.on(EInternalEvent.AxisChange, this._handleUpdatePosition);
-      eventEmitter.on(EInternalEvent.MouseMove, this._handleUpdatePositionByMouse);
+      const emitter = this._context?.eventEmitter ?? eventEmitter;
+      emitter.on(EInternalEvent.AxisChange, this._handleUpdatePosition);
+      emitter.on(EInternalEvent.MouseMove, this._handleUpdatePositionByMouse);
     }
 
     if (!content) {
@@ -130,7 +135,8 @@ export class DomPortal {
   };
 
   private _handleUpdatePositionByMouse = () => {
-    if (axis?.distance.x || axis?.distance.y) {
+    const currentAxis = this._context?.axis ?? axis;
+    if (currentAxis?.distance.x || currentAxis?.distance.y) {
       this._updatePosition();
     }
   };
@@ -170,7 +176,8 @@ export class DomPortal {
 
   public destroy() {
     this._wrapper.remove();
-    eventEmitter.off(EInternalEvent.AxisChange, this._handleUpdatePosition);
-    eventEmitter.off(EInternalEvent.MouseMove, this._handleUpdatePositionByMouse);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.AxisChange, this._handleUpdatePosition);
+    emitter.off(EInternalEvent.MouseMove, this._handleUpdatePositionByMouse);
   }
 }

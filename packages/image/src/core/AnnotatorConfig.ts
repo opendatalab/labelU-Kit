@@ -68,6 +68,16 @@ export interface AnnotatorOptions {
    */
   strokeOpacity?: number;
 
+  /**
+   * 渲染后端模式：
+   * - 'auto'（默认）：优先使用 WebGL2，硬件/环境/CORS 受限时自动降级到 Canvas 2D
+   * - 'webgl'：强制尝试 WebGL2（不可用时降级 Canvas 2D）
+   * - 'canvas2d'：强制使用 Canvas 2D
+   *
+   * @default 'auto'
+   */
+  renderer?: 'auto' | 'webgl' | 'canvas2d';
+
   requestEdit?: (
     type: EditType,
     payload: {
@@ -114,6 +124,8 @@ export default class AnnotatorConfig {
 
   public strokeOpacity?: number;
 
+  public renderer: 'auto' | 'webgl' | 'canvas2d' = 'auto';
+
   public requestEdit?: (
     type: EditType,
     payload: {
@@ -138,6 +150,7 @@ export default class AnnotatorConfig {
     this.strokeWidth = options.strokeWidth;
     this.fillOpacity = options.fillOpacity;
     this.strokeOpacity = options.strokeOpacity;
+    this.renderer = options.renderer ?? 'auto';
     this.requestEdit = options.requestEdit;
   }
 }

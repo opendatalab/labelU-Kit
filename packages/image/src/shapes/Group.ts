@@ -10,6 +10,8 @@ import type { AllShape } from './types';
 import type { RectStyle } from './Rect.shape';
 import type { LineStyle } from './Line.shape';
 import type { PolygonStyle } from './Polygon.shape';
+import type { EngineContext } from '../core/EngineContext';
+import { getActiveEngineContext, runWithEngineContext } from '../core/EngineContext';
 
 type Style = RectStyle | LineStyle | PolygonStyle | PointStyle;
 
@@ -17,6 +19,8 @@ type Style = RectStyle | LineStyle | PolygonStyle | PointStyle;
  * 组合类，用于组合多个图形
  */
 export class Group<T extends AllShape = AllShape> {
+  protected _context: EngineContext | null = getActiveEngineContext();
+
   public id: string;
 
   public order: number;
@@ -52,22 +56,26 @@ export class Group<T extends AllShape = AllShape> {
   }
 
   private _bindEvents() {
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
     // 组合的变化只需要在移动结束和缩放结束后更新
-    eventEmitter.on(EInternalEvent.PanEnd, this._onAxisChange);
-    eventEmitter.on(EInternalEvent.LeftMouseUp, this._onAxisChange);
-    eventEmitter.on(EInternalEvent.AnnotationMove, this._onAxisChange);
-    eventEmitter.on(EInternalEvent.Zoom, this._onAxisChange);
+    emitter.on(EInternalEvent.PanEnd, this._onAxisChange);
+    emitter.on(EInternalEvent.LeftMouseUp, this._onAxisChange);
+    emitter.on(EInternalEvent.AnnotationMove, this._onAxisChange);
+    emitter.on(EInternalEvent.Zoom, this._onAxisChange);
   }
 
   private _onAxisChange = () => {
     // 组合在图形之后创建，所以需要延迟一帧更新
     Promise.resolve().then(() => {
-      this._updateBBox()._updateRBush();
+      runWithEngineContext(this._context, () => {
+        this._updateBBox()._updateRBush();
+      });
     });
   };
 
   public update() {
     this._updateBBox()._updateRBush();
+    this._context?.markDirty({ static: true, draft: true });
   }
 
   private _updateBBox() {
@@ -110,7 +118,7 @@ export class Group<T extends AllShape = AllShape> {
     }
 
     // 延迟到下一次查询前统一应用，避免高频坐标变化时逐条更新空间索引
-    rbush.queueUpdate(this._cachedRBush);
+    (this._context?.rbush ?? rbush).queueUpdate(this._cachedRBush);
 
     return this;
   }
@@ -249,7 +257,7 @@ export class Group<T extends AllShape = AllShape> {
 
   public destroy() {
     if (this._cachedRBush) {
-      rbush.remove(this._cachedRBush);
+      (this._context?.rbush ?? rbush).remove(this._cachedRBush);
     }
 
     this._cachedRBush = null;
@@ -258,10 +266,11 @@ export class Group<T extends AllShape = AllShape> {
     });
     this._shapeMapping.clear();
     this._event.removeAllListeners();
-    eventEmitter.off(EInternalEvent.PanEnd, this._onAxisChange);
-    eventEmitter.off(EInternalEvent.LeftMouseUp, this._onAxisChange);
-    eventEmitter.off(EInternalEvent.AnnotationMove, this._onAxisChange);
-    eventEmitter.off(EInternalEvent.Zoom, this._onAxisChange);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.PanEnd, this._onAxisChange);
+    emitter.off(EInternalEvent.LeftMouseUp, this._onAxisChange);
+    emitter.off(EInternalEvent.AnnotationMove, this._onAxisChange);
+    emitter.off(EInternalEvent.Zoom, this._onAxisChange);
   }
 
   public clear() {
@@ -271,7 +280,7 @@ export class Group<T extends AllShape = AllShape> {
     this._shapes = [];
 
     if (this._cachedRBush) {
-      rbush.remove(this._cachedRBush);
+      (this._context?.rbush ?? rbush).remove(this._cachedRBush);
     }
 
     this._shapeMapping.clear();

@@ -21,7 +21,7 @@ export interface CursorParams {
   style?: CursorStyle;
 }
 
-const dpr = window.devicePixelRatio || 1;
+const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
 export class Cursor {
   private _style: Required<CursorStyle> = {

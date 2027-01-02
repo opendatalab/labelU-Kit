@@ -5,6 +5,9 @@ import { eventEmitter, monitor } from '../singletons';
 import { DEFAULT_LABEL_COLOR } from '../constant';
 import { DomPortal } from '../core/DomPortal';
 import { EInternalEvent } from '../enums/internalEvent.enum';
+import type { EngineContext } from '../core/EngineContext';
+import { getActiveEngineContext } from '../core/EngineContext';
+import type { TextLabelSpec } from '../renderer/types';
 
 // TODO: 去除本类的any
 export interface AnnotationParams<Data extends BasicImageAnnotation, Style> {
@@ -31,6 +34,12 @@ export interface TextPositionParams {
   isAboveLine: boolean;
 }
 
+export interface TextPositionSizeParams {
+  shape: Line;
+  size: { width: number; height: number };
+  isAboveLine: boolean;
+}
+
 export interface TextPosition {
   x: number;
   y: number;
@@ -38,9 +47,16 @@ export interface TextPosition {
 }
 
 export class Annotation<Data extends BasicImageAnnotation, Style> {
+  protected _context: EngineContext | null = getActiveEngineContext();
+
   public id: string;
 
   public doms: DomPortal[] = [];
+
+  /**
+   * 声明式只读标签与属性文本描述（由 WebGL2 TextAtlasPass / Canvas2DBackend 统一渲染，零 DOM 回流）
+   */
+  public textLabels: TextLabelSpec[] = [];
 
   public data: Data;
 
@@ -58,32 +74,69 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
 
   public strokeColor: string = DEFAULT_LABEL_COLOR;
 
-  static strokeOpacity = 0.9;
+  private static _defaultStrokeOpacity = 0.9;
 
-  static fillOpacity = 0.7;
+  private static _defaultFillOpacity = 0.7;
 
-  static strokeWidth = 2;
+  private static _defaultStrokeWidth = 2;
+
+  static get strokeOpacity() {
+    return getActiveEngineContext()?.strokeOpacity ?? Annotation._defaultStrokeOpacity;
+  }
+
+  static set strokeOpacity(value: number) {
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.strokeOpacity = value;
+    } else {
+      Annotation._defaultStrokeOpacity = value;
+    }
+  }
+
+  static get fillOpacity() {
+    return getActiveEngineContext()?.fillOpacity ?? Annotation._defaultFillOpacity;
+  }
+
+  static set fillOpacity(value: number) {
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.fillOpacity = value;
+    } else {
+      Annotation._defaultFillOpacity = value;
+    }
+  }
+
+  static get strokeWidth() {
+    return getActiveEngineContext()?.strokeWidth ?? Annotation._defaultStrokeWidth;
+  }
+
+  static set strokeWidth(value: number) {
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.strokeWidth = value;
+    } else {
+      Annotation._defaultStrokeWidth = value;
+    }
+  }
 
   static minOffsetDistance = 14;
 
   static rotationThreshold = 90;
 
-  static calculateTextPosition({ shape, container, isAboveLine }: TextPositionParams): TextPosition {
+  static calculateTextPositionBySize({ shape, size, isAboveLine }: TextPositionSizeParams): TextPosition {
     const { angle, rotate, centerX, centerY } = shape.getLineInfo();
 
     // 根据角度决定偏移方向
     let perpendicularAngle: number;
     if (Math.abs(rotate) <= Annotation.rotationThreshold) {
-      // 角度在-90到90度之间
       perpendicularAngle = isAboveLine ? angle + Math.PI / 2 : angle - Math.PI / 2;
     } else {
-      // 角度超过90度
       perpendicularAngle = isAboveLine ? angle - Math.PI / 2 : angle + Math.PI / 2;
     }
 
     const offsetDistance = Annotation.minOffsetDistance;
-    const x = centerX + Math.cos(perpendicularAngle) * offsetDistance - container.clientWidth / 2;
-    const y = centerY + Math.sin(perpendicularAngle) * offsetDistance - container.clientHeight / 2;
+    const x = centerX + Math.cos(perpendicularAngle) * offsetDistance - size.width / 2;
+    const y = centerY + Math.sin(perpendicularAngle) * offsetDistance - size.height / 2;
 
     // 根据角度调整旋转，确保文字始终可读
     let finalRotate = rotate;
@@ -92,6 +145,47 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
     }
 
     return { x, y, rotate: finalRotate };
+  }
+
+  static calculateTextPosition({ shape, container, isAboveLine }: TextPositionParams): TextPosition {
+    return Annotation.calculateTextPositionBySize({
+      shape,
+      size: { width: container.clientWidth, height: container.clientHeight },
+      isAboveLine,
+    });
+  }
+
+  static createLineTextLabel(params: {
+    id: string;
+    text: string;
+    backgroundColor: string;
+    isAboveLine: boolean;
+    order: number;
+    visible: boolean;
+    bindShape: Line;
+    maxWidth?: number;
+  }): TextLabelSpec {
+    return {
+      id: params.id,
+      text: params.text,
+      backgroundColor: params.backgroundColor,
+      textColor: '#fff',
+      fontSize: 12,
+      maxWidth: params.maxWidth ?? 0,
+      paddingX: 3,
+      paddingY: 1,
+      opacity: params.visible ? 1 : 0,
+      visible: params.visible,
+      order: params.order,
+      onTop: false,
+      bindShape: params.bindShape,
+      getPosition: (shape, size) =>
+        Annotation.calculateTextPositionBySize({
+          shape: shape as Line,
+          size,
+          isAboveLine: params.isAboveLine,
+        }),
+    };
   }
 
   static createTextDomPortal(
@@ -126,19 +220,37 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
     this.group = new Group(id, data.order);
 
     // 建立order和id的映射关系
-    monitor?.setOrderIndexedAnnotationIds(data.order, id);
+    (this._context?.monitor ?? monitor)?.setOrderIndexedAnnotationIds(data.order, id);
 
     this.group.on(EInternalEvent.MouseOver, this.__handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this.__handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this.__handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this.__handleMouseOut);
   }
 
   private __handleMouseOver = () => {
     this.doms.forEach((dom) => dom.toTop());
+    if (this.textLabels.length > 0) {
+      this.textLabels.forEach((label) => {
+        label.onTop = true;
+      });
+      this._context?.markDirty({ static: true });
+    }
   };
 
   private __handleMouseOut = () => {
     this.doms.forEach((dom) => dom.resetZIndex());
+    if (this.textLabels.length > 0) {
+      let changed = false;
+      this.textLabels.forEach((label) => {
+        if (label.onTop) {
+          label.onTop = false;
+          changed = true;
+        }
+      });
+      if (changed) {
+        this._context?.markDirty({ static: true });
+      }
+    }
   };
 
   public get bbox() {
@@ -161,11 +273,18 @@ export class Annotation<Data extends BasicImageAnnotation, Style> {
 
   public destroy() {
     this.doms.forEach((dom) => dom.destroy());
+    this.doms = [];
+    this.textLabels = [];
     this.data = null as any;
     this.group.destroy();
     this.group.off(EInternalEvent.MouseOver, this.__handleMouseOver);
     this.group.off(EInternalEvent.MouseOut, this.__handleMouseOut);
-    eventEmitter.off(EInternalEvent.NoTarget, this.__handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this.__handleMouseOut);
+    this._context?.markDirty({ static: true });
+  }
+
+  protected formatLabelText(text: string) {
+    return `${this.showOrder ? `${this.data.order} ` : ''}${text}`;
   }
 
   protected generateLabelDom(text: string, style?: string, extra?: string) {

@@ -7,6 +7,8 @@ import type { Annotation } from '../annotations/Annotation';
 import type { ToolName, BasicImageAnnotation, EditType, AnyTool } from '../interface';
 import type { Group, Shape } from '../shapes';
 import { axis, eventEmitter, monitor } from '../singletons';
+import type { EngineContext } from '../core/EngineContext';
+import { getActiveEngineContext } from '../core/EngineContext';
 import type { Draft } from '../drafts/Draft';
 import { EInternalEvent } from '../enums';
 
@@ -53,6 +55,8 @@ interface ExtraParams {
  * 工具基类
  */
 export class Tool<Data extends BasicImageAnnotation, Style, Config extends BasicToolParams<Data, Style>> {
+  protected _context: EngineContext | null = getActiveEngineContext();
+
   public name: ToolName;
 
   public labelMapping: Map<string, ILabel> = new Map();
@@ -417,12 +421,8 @@ export class Tool<Data extends BasicImageAnnotation, Style, Config extends Basic
     return Array.from(drawing.values()).map((annotation) => annotation.data);
   }
 
-  public render(ctx: CanvasRenderingContext2D) {
-    if (this.sketch) {
-      Promise.resolve().then(() => {
-        this.sketch?.render(ctx);
-      });
-    }
+  public render(_ctx?: CanvasRenderingContext2D | null) {
+    // sketch 已由 AnnotatorBase 统一在 RenderFrame.overlayCommands 中同步绘制
   }
 
   public destroy(): void;

@@ -8,7 +8,7 @@ import type { AllTypeAnnotationDataGroup, AnnotationTool, AnnotationToolData, To
 import { EInternalEvent } from './enums';
 import type { Monitor } from './core/Monitor';
 import { createAxis } from './singletons/axis';
-import { createMonitor, eventEmitter, rbush } from './singletons';
+import { createMonitor, createRBush } from './singletons';
 import { PolygonTool } from './tools/Polygon.tool';
 import { Annotation } from './annotations';
 import { TOOL_NAMES } from './constant';
@@ -16,8 +16,12 @@ import type { CursorManager } from './core/CursorManager';
 import { createCursorManager } from './singletons/cursorManager';
 import { createConfig } from './singletons/annotationConfig';
 import type { AnnotatorOptions } from './core/AnnotatorConfig';
-// import { relationManager } from './singletons/relationManager';
 import { RelationTool } from './tools/Relation.tool';
+import { clearDestroyedEngineContext, EngineContext, runWithEngineContext } from './core/EngineContext';
+import type { EventName } from './core/EngineContext';
+import type { CustomRBush } from './core/CustomRBush';
+import { collectShapeCommands, collectTextLabels, resolveCursorRender } from './renderer/RenderPipeline';
+import type { ActiveBackendType, DrawCommand, RenderDirtyFlags, TextLabelSpec } from './renderer/types';
 
 const ToolMapping = {
   line: LineTool,
@@ -29,6 +33,8 @@ const ToolMapping = {
 } as const;
 
 export class AnnotatorBase {
+  public readonly context: EngineContext = new EngineContext();
+
   public renderer: Renderer | null = null;
 
   public backgroundRenderer: BackgroundRenderer | null = null;
@@ -45,14 +51,20 @@ export class AnnotatorBase {
 
   protected axis: Axis | null = null;
 
+  protected rbush: CustomRBush | null = null;
+
   protected cursorManager: CursorManager | null = null;
 
-  /**
-   * 用于外部模块通信
-   *
-   * @description 注意：不要与内部事件混淆
-   */
-  private _event: typeof eventEmitter = eventEmitter;
+  private _dirty: RenderDirtyFlags = {
+    view: true,
+    static: true,
+    draft: true,
+    cursor: true,
+  };
+
+  private _cachedStaticCommands: DrawCommand[] = [];
+
+  private _cachedTextLabels: TextLabelSpec[] = [];
 
   constructor(params: AnnotatorOptions) {
     const { container } = params;
@@ -62,44 +74,96 @@ export class AnnotatorBase {
     }
 
     this.container = container;
+    this.context.markDirty = (flags) => {
+      if (!flags) {
+        this._dirty.view = true;
+        this._dirty.static = true;
+        this._dirty.draft = true;
+        this._dirty.cursor = true;
+        return;
+      }
+      if (flags.view) {
+        this._dirty.view = true;
+      }
+      if (flags.static) {
+        this._dirty.static = true;
+      }
+      if (flags.draft) {
+        this._dirty.draft = true;
+      }
+      if (flags.cursor) {
+        this._dirty.cursor = true;
+      }
+    };
 
-    this.config = createConfig(params);
+    this.config = runWithEngineContext(this.context, () => {
+      const cfg = createConfig(params);
+      this.rbush = createRBush();
+      return cfg;
+    });
 
     this._init();
     this.render();
   }
 
+  public get backendType(): ActiveBackendType | null {
+    return this.renderer?.backendType ?? null;
+  }
+
   public _init() {
-    // 添加鼠标光标
-    this._initialContainer();
-    this._initialAxis();
-    this.monitor = createMonitor(this.renderer!.canvas, {
-      getTools: () => this.tools,
+    runWithEngineContext(this.context, () => {
+      // 添加鼠标光标
+      this._initialContainer();
+      this._initialAxis();
+      this.monitor = createMonitor(this.renderer!.canvas, {
+        getTools: () => this.tools,
+      });
+      this.cursorManager = createCursorManager(this.container, { x: 0, y: 0 });
+
+      if (!this.config.editable) {
+        this.cursorManager?.disable();
+      }
+
+      this._initialTools();
     });
-    this.cursorManager = createCursorManager(this.container, { x: 0, y: 0 });
-
-    if (!this.config.editable) {
-      this.cursorManager?.disable();
-    }
-
-    this._initialTools();
   }
 
   private _initialContainer() {
-    const { container, width, height, image } = this.config;
+    const { container, width, height, image, renderer: rendererMode } = this.config;
 
     container.style.width = `${width}px`;
     container.style.height = `${height}px`;
     container.style.position = 'relative';
     container.style.overflow = 'hidden';
 
-    this.renderer = new Renderer({ container, width, height, zIndex: 2 });
+    this.renderer = new Renderer({
+      container,
+      width,
+      height,
+      zIndex: 2,
+      mode: rendererMode ?? 'auto',
+      onContextRestored: () => {
+        this.context.markDirty();
+        this.render();
+      },
+      onBackendDowngraded: (newCanvas) => {
+        // WebGL2 -> Canvas2D 热降级后无缝迁移 Monitor 的鼠标/滚轮监听
+        this.monitor?.setCanvas(newCanvas);
+        this.context.markDirty();
+      },
+    });
+
     this.backgroundRenderer = new BackgroundRenderer({
       container,
       width,
       height,
       rotate: image?.rotate,
       zIndex: 1,
+      renderer: this.renderer,
+      onRequestRender: () => {
+        this.context.markDirty({ view: true });
+        this.render();
+      },
     });
   }
 
@@ -112,7 +176,7 @@ export class AnnotatorBase {
       renderer: this.renderer,
     });
 
-    eventEmitter.on(EInternalEvent.Render, this.render);
+    this.context.eventEmitter.on(EInternalEvent.Render, this.render);
   }
 
   private _initialTools() {
@@ -157,59 +221,95 @@ export class AnnotatorBase {
   }
 
   public render = () => {
-    const { renderer, backgroundRenderer, tools } = this;
+    return runWithEngineContext(this.context, () => {
+      const { renderer, backgroundRenderer, tools, rbush, cursorManager } = this;
 
-    if (!renderer) {
+      if (!renderer) {
+        return this;
+      }
+
+      const bgState = backgroundRenderer ? backgroundRenderer.getRenderState() : null;
+
+      // 仅在静态层或视图发生变更时重建静态图元和文本标签列表；
+      // 单纯移动十字光标时复用已收集的静态命令缓存，大幅减少 JS 热路径分配
+      if (this._dirty.static || this._dirty.view) {
+        const annotations: Annotation<any, any>[] = [];
+
+        tools.forEach((tool) => {
+          if (tool.drawing) {
+            tool.drawing.forEach((ann) => {
+              annotations.push(ann as Annotation<any, any>);
+            });
+          }
+        });
+
+        annotations.sort((a, b) => a.data.order - b.data.order);
+
+        const staticCommands: DrawCommand[] = [];
+        for (let i = 0; i < annotations.length; i++) {
+          collectShapeCommands(annotations[i].group, staticCommands);
+        }
+
+        this._cachedStaticCommands = staticCommands;
+        this._cachedTextLabels = collectTextLabels(annotations);
+      }
+
+      // 收集草稿、绘制中的草图与吸附预设点
+      const overlayCommands: DrawCommand[] = [];
+      let activeDraft: any = null;
+
+      tools.forEach((tool) => {
+        if (tool.sketch) {
+          collectShapeCommands(tool.sketch, overlayCommands);
+        }
+        if (tool.draft) {
+          activeDraft = tool.draft;
+        }
+      });
+
+      if (activeDraft?.group) {
+        collectShapeCommands(activeDraft.group, overlayCommands);
+      }
+
+      if (rbush?.nearestPoint) {
+        collectShapeCommands(rbush.nearestPoint, overlayCommands);
+      }
+
+      const { cursor, customCursorRender } = resolveCursorRender(cursorManager, renderer.ratio);
+
+      renderer.renderFrame({
+        width: renderer.options.width,
+        height: renderer.options.height,
+        dpr: renderer.ratio,
+        background: bgState,
+        staticCommands: this._cachedStaticCommands,
+        overlayCommands,
+        textLabels: this._cachedTextLabels,
+        cursor,
+        customCursorRender,
+      });
+
+      this._dirty.view = false;
+      this._dirty.static = false;
+      this._dirty.draft = false;
+      this._dirty.cursor = false;
+
       return this;
-    }
-
-    // 清除画布
-    renderer.clear();
-    // 清除背景
-    backgroundRenderer!.clear();
-
-    // 渲染背景
-    backgroundRenderer!.render();
-
-    const annotations: any[] = [];
-
-    // TODO: 更新any
-    let draft: any;
-    // 渲染工具
-    tools.forEach((tool) => {
-      tool.render(renderer!.ctx!);
-
-      if (tool.drawing) {
-        annotations.push(...Array.from(tool.drawing.values() as any));
-      }
-
-      if (tool.draft) {
-        draft = tool.draft;
-      }
     });
-
-    // 按绘制顺序渲染
-    annotations.sort((a, b) => a.data.order - b.data.order);
-
-    annotations.forEach((annotation) => {
-      annotation.render(renderer!.ctx!);
-    });
-
-    // relationManager.render(renderer!.ctx!);
-
-    // 草稿在最上层
-    draft?.render(renderer!.ctx!);
   };
 
   public loadImage(url: string, options?: Omit<ImageOption, 'container' | 'width' | 'height' | 'url' | 'zIndex'>) {
-    const { config } = this;
+    return runWithEngineContext(this.context, () => {
+      const { config } = this;
+      this.context.markDirty();
 
-    return this.backgroundRenderer!.loadImage(url, {
-      ...options,
-      width: config.width,
-      height: config.height,
-      container: config.container,
-      rotate: config?.image?.rotate ?? 0,
+      return this.backgroundRenderer!.loadImage(url, {
+        ...options,
+        width: config.width,
+        height: config.height,
+        container: config.container,
+        rotate: config?.image?.rotate ?? 0,
+      });
     });
   }
 
@@ -217,63 +317,77 @@ export class AnnotatorBase {
    * 加载标注数据
    */
   public loadData<T extends ToolName>(toolName: T, data: AnnotationToolData<T>) {
-    if (!data) {
-      return;
-    }
+    runWithEngineContext(this.context, () => {
+      if (!data) {
+        return;
+      }
 
-    const { config, tools } = this;
-    const tool = tools.get(toolName);
+      const { config, tools } = this;
+      const tool = tools.get(toolName);
 
-    if (!config) {
-      return;
-    }
+      if (!config) {
+        return;
+      }
 
-    const ToolClass = ToolMapping[toolName];
-    const toolConfig = config[toolName];
+      const ToolClass = ToolMapping[toolName];
+      const toolConfig = config[toolName];
 
-    if (tool) {
-      tool.load(data as AllTypeAnnotationDataGroup);
-    } else if (TOOL_NAMES.includes(toolName)) {
-      this.use(
-        ToolClass.create({
-          ...toolConfig,
-          showOrder: config.showOrder ?? false,
-          requestEdit: typeof config.requestEdit === 'function' ? config.requestEdit : () => true,
-          data: data as AllTypeAnnotationDataGroup,
-          getTools: () => this.tools,
-        }),
-      );
-    } else {
-      console.warn(`Tool ${toolName} is not supported`);
-      return;
-    }
+      if (tool) {
+        tool.load(data as AllTypeAnnotationDataGroup);
+      } else if (TOOL_NAMES.includes(toolName)) {
+        this.use(
+          ToolClass.create({
+            ...toolConfig,
+            showOrder: config.showOrder ?? false,
+            requestEdit: typeof config.requestEdit === 'function' ? config.requestEdit : () => true,
+            data: data as AllTypeAnnotationDataGroup,
+            getTools: () => this.tools,
+          }),
+        );
+      } else {
+        // eslint-disable-next-line no-console
+        console.warn(`Tool ${toolName} is not supported`);
+        return;
+      }
 
-    this.render();
-    this.emit('load', toolName, data);
+      this.context.markDirty({ static: true });
+      this.render();
+      this.emit('load', toolName, data);
+    });
   }
 
   public destroy() {
-    this.tools.forEach((tool) => {
-      tool.clear();
-      tool.destroy();
+    runWithEngineContext(this.context, () => {
+      this.tools.forEach((tool) => {
+        tool.clear();
+        tool.destroy();
+      });
+      this.context.eventEmitter.removeAllListeners();
+      this.tools.clear();
+      this.axis?.destroy();
+      this.monitor?.destroy();
+      this.rbush?.destroy();
+      this.monitor = null;
+      this.axis = null;
+      this.rbush = null;
+      this.renderer?.destroy();
+      this.renderer = null;
+      this.backgroundRenderer?.destroy();
+      this.backgroundRenderer = null;
+      this._cachedStaticCommands = [];
+      this._cachedTextLabels = [];
+      this.config = null as any;
     });
-    this._event!.removeAllListeners();
-    this.tools.clear();
-    this.axis?.destroy();
-    this.monitor?.destroy();
-    this.monitor = null;
-    this.axis = null;
-    this.renderer?.destroy();
-    this.renderer = null;
-    this.backgroundRenderer?.destroy();
-    this.backgroundRenderer = null;
-    this.config = null as any;
-    rbush.clear();
+    clearDestroyedEngineContext(this.context);
   }
 
-  public on = eventEmitter.on.bind(eventEmitter);
-  public off = eventEmitter.off.bind(eventEmitter);
-  public emit = eventEmitter.emit.bind(eventEmitter);
-  public once = eventEmitter.once.bind(eventEmitter);
-  public removeAllListeners = eventEmitter.removeAllListeners.bind(eventEmitter);
+  public on = (name: EventName, callback: (...args: any[]) => void) => this.context.eventEmitter.on(name, callback);
+
+  public off = (name: EventName, callback: (...args: any[]) => void) => this.context.eventEmitter.off(name, callback);
+
+  public emit = (name: EventName, ...args: any[]) => this.context.eventEmitter.emit(name, ...args);
+
+  public once = (name: EventName, callback: (...args: any[]) => void) => this.context.eventEmitter.once(name, callback);
+
+  public removeAllListeners = () => this.context.eventEmitter.removeAllListeners();
 }

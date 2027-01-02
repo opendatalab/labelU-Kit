@@ -10,6 +10,8 @@ import type { PointToolOptions } from '@/tools/Point.tool';
 import type { AllShape } from '@/shapes/types';
 
 import { axis, eventEmitter } from '../singletons';
+import type { EngineContext } from '../core/EngineContext';
+import { getActiveEngineContext } from '../core/EngineContext';
 import { EInternalEvent } from '../enums';
 import { Annotation, type AnnotationParams } from '../annotations/Annotation';
 import type { BasicImageAnnotation, EditType, ToolName } from '../interface';
@@ -22,6 +24,8 @@ import { LabelBase } from '../annotations/Label.base';
 type MouseEventHandler = (e: MouseEvent) => void;
 
 export class Draft<Data extends BasicImageAnnotation, Style extends Record<string, any>> extends EventEmitter {
+  protected _context: EngineContext | null = getActiveEngineContext();
+
   public isPicked = false;
 
   public config: RectToolOptions | LineToolOptions | CuboidToolOptions | PolygonToolOptions | PointToolOptions | null =
@@ -93,10 +97,11 @@ export class Draft<Data extends BasicImageAnnotation, Style extends Record<strin
     // 应该让草稿内的图形对象先于草稿对象监听鼠标事件
     // TODO：模仿DOM的事件设计冒泡机制，处理重叠的图形鼠标事件
     this.on('setup', () => {
-      eventEmitter.on(EInternalEvent.LeftMouseDown, this._handleMouseDown);
-      eventEmitter.on(EInternalEvent.MouseMove, this._handleMouseMove);
-      eventEmitter.on(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
-      eventEmitter.on(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
+      const emitter = this._context?.eventEmitter ?? eventEmitter;
+      emitter.on(EInternalEvent.LeftMouseDown, this._handleMouseDown);
+      emitter.on(EInternalEvent.MouseMove, this._handleMouseMove);
+      emitter.on(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
+      emitter.on(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
     });
   }
 
@@ -363,11 +368,12 @@ export class Draft<Data extends BasicImageAnnotation, Style extends Record<strin
     this.data = null as any;
     this.group.destroy();
     this.clearHandlers();
-    axis?.resetOffset();
+    (this._context?.axis ?? axis)?.resetOffset();
     this.removeAllListeners();
-    eventEmitter.off(EInternalEvent.LeftMouseDown, this._handleMouseDown);
-    eventEmitter.off(EInternalEvent.MouseMove, this._handleMouseMove);
-    eventEmitter.off(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
-    eventEmitter.off(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.LeftMouseDown, this._handleMouseDown);
+    emitter.off(EInternalEvent.MouseMove, this._handleMouseMove);
+    emitter.off(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
+    emitter.off(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
   }
 }

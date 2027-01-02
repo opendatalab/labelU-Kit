@@ -9,6 +9,8 @@ import { EInternalEvent } from '../enums';
 import * as eventEmitter from '../singletons/eventEmitter';
 import { axis, monitor, rbush } from '../singletons';
 import type { Renderer } from './Renderer';
+import type { EngineContext } from './EngineContext';
+import { getActiveEngineContext, runWithEngineContext } from './EngineContext';
 
 const SCALE_FACTOR = 1.1;
 
@@ -59,6 +61,8 @@ export class Axis {
 
   // private _cursor: CrossCursor | null = null;
 
+  private _context: EngineContext | null = null;
+
   private _renderer: Renderer | null = null;
 
   private _ticker: Ticker | null = null;
@@ -95,6 +99,7 @@ export class Axis {
   }
 
   constructor({ renderer }: AxisParams) {
+    this._context = getActiveEngineContext();
     this._createTicker();
     this._bindEvents();
     // this._cursor = new CrossCursor({ x: 0, y: 0, ...cursor });
@@ -103,27 +108,33 @@ export class Axis {
     // this._renderRBushTree();
   }
 
+  private get _emitter() {
+    return this._context?.eventEmitter ?? eventEmitter;
+  }
+
   private _bindEvents() {
     /**
      * NOTE: 画布元素的事件监听都应该在这里绑定，而不是在分散具体的工具中绑定
      */
-    eventEmitter.on(EInternalEvent.RightMouseDown, this._handleMoveStart);
-    eventEmitter.on(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
-    eventEmitter.on(EInternalEvent.MouseMove, this._handleMouseMove);
-    eventEmitter.on(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
-    eventEmitter.on(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
-    eventEmitter.on(EInternalEvent.Wheel, this._handleScroll);
-    eventEmitter.on(EInternalEvent.KeyUp, this._handleKeyUp);
+    const emitter = this._emitter;
+    emitter.on(EInternalEvent.RightMouseDown, this._handleMoveStart);
+    emitter.on(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
+    emitter.on(EInternalEvent.MouseMove, this._handleMouseMove);
+    emitter.on(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
+    emitter.on(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
+    emitter.on(EInternalEvent.Wheel, this._handleScroll);
+    emitter.on(EInternalEvent.KeyUp, this._handleKeyUp);
   }
 
   private _offEvents() {
-    eventEmitter.off(EInternalEvent.RightMouseDown, this._handleMoveStart);
-    eventEmitter.off(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
-    eventEmitter.off(EInternalEvent.MouseMove, this._handleMouseMove);
-    eventEmitter.off(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
-    eventEmitter.off(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
-    eventEmitter.off(EInternalEvent.Wheel, this._handleScroll);
-    eventEmitter.off(EInternalEvent.KeyUp, this._handleKeyUp);
+    const emitter = this._emitter;
+    emitter.off(EInternalEvent.RightMouseDown, this._handleMoveStart);
+    emitter.off(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
+    emitter.off(EInternalEvent.MouseMove, this._handleMouseMove);
+    emitter.off(EInternalEvent.LeftMouseUp, this._handleLeftMouseUp);
+    emitter.off(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
+    emitter.off(EInternalEvent.Wheel, this._handleScroll);
+    emitter.off(EInternalEvent.KeyUp, this._handleKeyUp);
   }
 
   private _handleKeyUp = () => {
@@ -182,6 +193,7 @@ export class Axis {
     this._y = point.y - _startPanPoint!.y;
 
     cursorManager?.invokeCursor('grabbing');
+    this._context?.markDirty({ view: true, static: true, draft: true });
 
     eventEmitter.emit(EInternalEvent.AxisChange, e);
   };
@@ -196,6 +208,7 @@ export class Axis {
       this._calcMouseMove(e);
       eventEmitter.emit(EInternalEvent.MouseMoveWithoutAxisChange, e);
       cursorManager?.moveCursor(e.offsetX, e.offsetY);
+      this._context?.markDirty({ cursor: true });
     }
 
     // 只要鼠标在画布内移动，触发画布更新
@@ -221,13 +234,15 @@ export class Axis {
   private _handleLeftMouseUp = () => {
     // 内部可能有模块还在使用这些变量，所以延迟清空
     setTimeout(() => {
-      this._startMovePoint = null;
-      this._startPanPoint = null;
+      runWithEngineContext(this._context, () => {
+        this._startMovePoint = null;
+        this._startPanPoint = null;
 
-      this._distanceX = 0;
-      this._distanceY = 0;
+        this._distanceX = 0;
+        this._distanceY = 0;
 
-      this._recoverCursor();
+        this._recoverCursor();
+      });
     });
   };
 
@@ -236,15 +251,17 @@ export class Axis {
     this._startMovePoint = null;
 
     if (!this.isMoved) {
-      eventEmitter.emit(EInternalEvent.RightMouseUpWithoutAxisChange, e);
+      this._emitter.emit(EInternalEvent.RightMouseUpWithoutAxisChange, e);
     } else {
       // 内部可能有模块还在使用这些变量，所以延迟清空
       setTimeout(() => {
-        this._distanceX = 0;
-        this._distanceY = 0;
+        runWithEngineContext(this._context, () => {
+          this._distanceX = 0;
+          this._distanceY = 0;
 
-        eventEmitter.emit(EInternalEvent.PanEnd, e);
-        this._recoverCursor();
+          this._emitter.emit(EInternalEvent.PanEnd, e);
+          this._recoverCursor();
+        });
       });
     }
   };
@@ -272,6 +289,7 @@ export class Axis {
     this._y = newY;
     this._scale *= scaleFactor;
 
+    this._context?.markDirty({ view: true, static: true, draft: true });
     this._ticker?.requestUpdate();
 
     eventEmitter.emit(EInternalEvent.Zoom, e);
@@ -344,13 +362,11 @@ export class Axis {
   }
 
   public rerender() {
-    const { _renderer } = this;
+    runWithEngineContext(this._context, () => {
+      const { _renderer } = this;
 
-    eventEmitter.emit(EInternalEvent.Render, _renderer!.ctx);
-    // 光标需要在最上层
-    Promise.resolve().then(() => cursorManager!.render(_renderer!.ctx));
-    // debug
-    // this._renderRBushTree();
+      this._emitter.emit(EInternalEvent.Render, _renderer?.ctx ?? null);
+    });
   }
 
   /**
@@ -384,7 +400,9 @@ export class Axis {
    */
   private _createTicker() {
     this._ticker = new Ticker(() => {
-      this.rerender();
+      runWithEngineContext(this._context, () => {
+        this.rerender();
+      });
     });
 
     this._ticker.start();
@@ -510,8 +528,9 @@ export class Axis {
     this._x = newX;
     this._y = newY;
 
-    eventEmitter.emit(EInternalEvent.Zoom);
-    eventEmitter.emit(EInternalEvent.AxisChange);
+    this._context?.markDirty({ view: true, static: true, draft: true });
+    this._emitter.emit(EInternalEvent.Zoom);
+    this._emitter.emit(EInternalEvent.AxisChange);
     this.rerender();
   }
 

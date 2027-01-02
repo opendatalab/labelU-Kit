@@ -14,6 +14,7 @@ import { ControllerEdge } from '../ControllerEdge';
 import type { CuboidToolOptions } from '../../tools';
 import { axis, eventEmitter } from '../../singletons';
 import { DomPortal } from '../../core/DomPortal';
+import { runWithEngineContext } from '../../core/EngineContext';
 import domString from './domString';
 
 type ControllerPosition =
@@ -78,6 +79,8 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
   private _preBackHeight: number = 0;
 
   private _dom: DomPortal | null = null;
+
+  private _toolbarElem: HTMLDivElement | null = null;
 
   private _timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -280,6 +283,7 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
     const controlFrontTl = _controllerPositionMapping.get('front-tl');
 
     const elem = document.createElement('div');
+    this._toolbarElem = elem;
 
     // 当this._dom被销毁后，这里的事件也会被销毁
     elem.addEventListener('mouseover', this._handleMouseOver);
@@ -303,8 +307,8 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
   }
 
   private _handleMouseOver = (e: MouseEvent) => {
-    const otherPerspective = document.getElementById('labelu_cuboid_other_perspective');
-    const moreWrapper = document.getElementById('labelu_cuboid_more');
+    const otherPerspective = this._toolbarElem?.querySelector('#labelu_cuboid_other_perspective') as HTMLElement | null;
+    const moreWrapper = this._toolbarElem?.querySelector('#labelu_cuboid_more');
     const target = e.target as HTMLElement;
 
     if (target && otherPerspective && moreWrapper?.contains(target)) {
@@ -317,7 +321,7 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
   };
 
   private _handleMouseLeave = () => {
-    const otherPerspective = document.getElementById('labelu_cuboid_other_perspective');
+    const otherPerspective = this._toolbarElem?.querySelector('#labelu_cuboid_other_perspective') as HTMLElement | null;
 
     if (otherPerspective) {
       this._timer = setTimeout(function () {
@@ -330,33 +334,35 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
    * 切换正面方向
    */
   private _handleSwitchDirection = (e: MouseEvent) => {
-    const { data } = this;
+    runWithEngineContext(this._context, () => {
+      const { data } = this;
 
-    const frontBackSwitcher = document.getElementById('labelu_cuboid_switch_front_back');
-    const leftSwitcher = document.getElementById('labelu_cuboid_left');
-    const rightSwitcher = document.getElementById('labelu_cuboid_right');
-    const topSwitcher = document.getElementById('labelu_cuboid_top');
-    const target = e.target as HTMLElement;
+      const frontBackSwitcher = this._toolbarElem?.querySelector('#labelu_cuboid_switch_front_back');
+      const leftSwitcher = this._toolbarElem?.querySelector('#labelu_cuboid_left');
+      const rightSwitcher = this._toolbarElem?.querySelector('#labelu_cuboid_right');
+      const topSwitcher = this._toolbarElem?.querySelector('#labelu_cuboid_top');
+      const target = e.target as HTMLElement;
 
-    if (frontBackSwitcher?.contains(target)) {
-      data.direction = data.direction === 'front' ? 'back' : 'front';
-    }
+      if (frontBackSwitcher?.contains(target)) {
+        data.direction = data.direction === 'front' ? 'back' : 'front';
+      }
 
-    if (leftSwitcher?.contains(target)) {
-      data.direction = 'left';
-    }
+      if (leftSwitcher?.contains(target)) {
+        data.direction = 'left';
+      }
 
-    if (rightSwitcher?.contains(target)) {
-      data.direction = 'right';
-    }
+      if (rightSwitcher?.contains(target)) {
+        data.direction = 'right';
+      }
 
-    if (topSwitcher?.contains(target)) {
-      data.direction = 'top';
-    }
+      if (topSwitcher?.contains(target)) {
+        data.direction = 'top';
+      }
 
-    this._refresh();
+      this._refresh();
 
-    eventEmitter.emit('change');
+      (this._context?.eventEmitter ?? eventEmitter).emit('change');
+    });
   };
 
   private _refresh() {
@@ -1117,7 +1123,12 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
     this.group.update();
     // 控制点松开后会触发事件，在事件执行完后再刷新图形
     setTimeout(() => {
-      this._refresh();
+      runWithEngineContext(this._context, () => {
+        if (!this.data) {
+          return;
+        }
+        this._refresh();
+      });
     });
   };
 
@@ -1477,7 +1488,12 @@ export class DraftCuboid extends Draft<CuboidData, PolygonStyle | PointStyle> {
     this.group.update();
     // 控制点松开后会触发事件，在事件执行完后再刷新图形
     setTimeout(() => {
-      this._refresh();
+      runWithEngineContext(this._context, () => {
+        if (!this.data) {
+          return;
+        }
+        this._refresh();
+      });
     });
   };
 

@@ -1,8 +1,12 @@
-import type { RendererOptions } from './Renderer';
-import { Renderer } from './Renderer';
+import EventEmitter from 'eventemitter3';
+
+import type { Renderer, RendererOptions } from './Renderer';
 import { axis, eventEmitter } from '../singletons';
 import type { AxisPoint } from '../shapes';
 import { DEFAULT_BACKGROUND_COLOR } from '../constant';
+import type { EngineContext } from './EngineContext';
+import { getActiveEngineContext, runWithEngineContext } from './EngineContext';
+import type { BackgroundRenderState } from '../renderer/types';
 
 const ImageProperties = ['contrast', 'saturation', 'brightness'] as const;
 
@@ -37,9 +41,20 @@ export interface ImageOption extends RendererOptions {
   brightness?: number;
 }
 
-export class BackgroundRenderer extends Renderer {
+export interface BackgroundControllerOptions extends ImageOption {
+  renderer?: Renderer;
+  onRequestRender?: () => void;
+}
+
+/**
+ * 背景图像控制器：
+ * - 管理图像加载、CORS 检测与自动降级（WebGL2 -> Canvas2D）
+ * - 管理旋转、亮度/对比度/饱和度、背景色与安全区计算
+ * - 不再额外创建第二个 DOM <canvas>，而是将状态提供给统一的 WebGL2/Canvas2D 渲染后端
+ */
+export class BackgroundRenderer extends EventEmitter {
   static DEFAULT_OPTIONS: ImageOption = {
-    container: document.body,
+    container: typeof document !== 'undefined' ? document.body : (null as any),
     rotate: 0,
     contrast: 0,
     saturation: 0,
@@ -49,7 +64,26 @@ export class BackgroundRenderer extends Renderer {
     zIndex: 1,
   };
 
-  static BACKGROUND_COLOR = DEFAULT_BACKGROUND_COLOR;
+  private static _defaultBackgroundColor = DEFAULT_BACKGROUND_COLOR;
+
+  static get BACKGROUND_COLOR(): string {
+    return getActiveEngineContext()?.backgroundColor ?? BackgroundRenderer._defaultBackgroundColor;
+  }
+
+  static set BACKGROUND_COLOR(value: string) {
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.backgroundColor = value;
+    } else {
+      BackgroundRenderer._defaultBackgroundColor = value;
+    }
+  }
+
+  protected _context: EngineContext | null = getActiveEngineContext();
+
+  private _renderer: Renderer | null = null;
+
+  private _onRequestRender?: () => void;
 
   private _image: HTMLImageElement | null = null;
 
@@ -72,19 +106,28 @@ export class BackgroundRenderer extends Renderer {
 
   private _imageUrl: string | null = null;
 
-  public options: ImageOption = BackgroundRenderer.DEFAULT_OPTIONS;
+  private _loadToken = 0;
 
-  constructor(options: ImageOption) {
-    super({
+  public options: ImageOption;
+
+  constructor(options: BackgroundControllerOptions) {
+    super();
+    const { renderer, onRequestRender, ...rest } = options;
+    this.options = {
       ...BackgroundRenderer.DEFAULT_OPTIONS,
-      ...options,
-    });
+      ...rest,
+    };
+    this._renderer = renderer ?? null;
+    this._onRequestRender = onRequestRender;
     this._rotate = options.rotate || 0;
   }
-  static createImage(url: string) {
+
+  static createImage(url: string, withCors = false) {
     return new Promise<HTMLImageElement>((resolve, reject) => {
       const image = new Image();
-      image.src = url;
+      if (withCors) {
+        image.crossOrigin = 'anonymous';
+      }
       image.onload = () => {
         resolve(image);
       };
@@ -92,21 +135,33 @@ export class BackgroundRenderer extends Renderer {
       image.onerror = (err) => {
         reject(err);
       };
+      image.src = url;
     });
+  }
+
+  private _shouldUseCorsForUrl(url: string): boolean {
+    if (!url || url.startsWith('data:') || url.startsWith('blob:')) {
+      return false;
+    }
+    return this._renderer?.backendType === 'webgl2';
   }
 
   private _setImageOffset() {
     const { _image, _rotate } = this;
     const { width, height } = this.options;
+    const currentAxis = this._context?.axis ?? axis;
 
-    const containerSizeRatio = width / height;
-
-    if (!_image) {
+    if (!_image || !width || !height) {
       return;
     }
 
+    const containerSizeRatio = width / height;
     const imageWidth = _image.width;
     const imageHeight = _image.height;
+
+    if (!imageWidth || !imageHeight) {
+      return;
+    }
 
     let rotatedImageWidth = imageWidth;
     let rotatedImageHeight = imageHeight;
@@ -167,20 +222,22 @@ export class BackgroundRenderer extends Renderer {
       y: offsetY,
     };
 
-    axis!.initialBackgroundOffset = {
-      x: offsetX,
-      y: offsetY,
-    };
-
-    this._initialScale = unRotatedWidth / imageWidth;
-
-    axis!.initialBackgroundScale = this._initialScale;
+    if (currentAxis) {
+      currentAxis.initialBackgroundOffset = {
+        x: offsetX,
+        y: offsetY,
+      };
+      this._initialScale = unRotatedWidth / imageWidth;
+      currentAxis.initialBackgroundScale = this._initialScale;
+    } else {
+      this._initialScale = unRotatedWidth / imageWidth;
+    }
   }
 
   /**
-   * 渲染图片，只渲染一张图片（多次调用会清除先前的渲染）
-   * @param url 图片URL
-   * @returns this
+   * 加载图片：
+   * - WebGL2 模式下先以 crossOrigin='anonymous' 加载并上传纹理；
+   * - 若因服务端未返回 CORS 导致加载或 texImage2D 失败，自动回退无 CORS 重试并降级到 Canvas 2D 后端。
    */
   public loadImage(url: string, options: Omit<ImageOption, 'url' | 'zIndex'> | undefined): Promise<this> {
     if (!url) {
@@ -188,37 +245,69 @@ export class BackgroundRenderer extends Renderer {
     }
 
     this._imageUrl = url;
+    const token = ++this._loadToken;
 
     if (options) {
       Object.assign(this.options, options);
     }
 
-    if (!this.ctx) {
-      return Promise.reject(new Error('canvas context is null'));
-    }
+    const tryCors = this._shouldUseCorsForUrl(url);
 
-    return BackgroundRenderer.createImage(this._imageUrl).then((_image) => {
-      this._image = _image;
+    const loadPromise = tryCors
+      ? BackgroundRenderer.createImage(url, true)
+          .then((img) => ({ img, corsFailed: false }))
+          .catch(() =>
+            BackgroundRenderer.createImage(url, false).then((img) => ({
+              img,
+              corsFailed: true,
+            })),
+          )
+      : BackgroundRenderer.createImage(url, false).then((img) => ({ img, corsFailed: false }));
 
-      this._setImageOffset();
+    return loadPromise.then(({ img, corsFailed }) => {
+      return runWithEngineContext(this._context, () => {
+        if (token !== this._loadToken) {
+          return this;
+        }
 
-      this.render();
+        this._image = img;
 
-      eventEmitter.emit('backgroundImageLoaded', _image);
+        if (this._renderer) {
+          if (corsFailed && this._renderer.backendType === 'webgl2') {
+            this._renderer.downgradeToCanvas2D('Image server does not send CORS headers for WebGL2 texture upload');
+          }
 
-      return this;
+          const uploaded = this._renderer.setImage(img);
+          if (!uploaded && this._renderer.backendType === 'webgl2') {
+            this._renderer.downgradeToCanvas2D('WebGL2 texImage2D blocked (likely missing CORS headers)');
+            this._renderer.setImage(img);
+          }
+        }
+
+        this._setImageOffset();
+        this._requestRender();
+
+        (this._context?.eventEmitter ?? eventEmitter).emit('backgroundImageLoaded', img);
+
+        return this;
+      });
     });
   }
 
-  /**
-   * 旋转图片
-   * @param deg 旋转角度
-   */
+  private _requestRender() {
+    this._context?.markDirty({ view: true });
+    if (this._onRequestRender) {
+      this._onRequestRender();
+    } else {
+      this.render();
+    }
+  }
+
   public set rotate(deg: number) {
     this._rotate = deg;
     this.options.rotate = deg;
     this._setImageOffset();
-    this.render();
+    this._requestRender();
   }
 
   public get rotate() {
@@ -227,13 +316,21 @@ export class BackgroundRenderer extends Renderer {
 
   public set backgroundColor(value: string) {
     if (typeof value !== 'string') {
+      // eslint-disable-next-line no-console
       console.warn('background color must be a string');
       return;
     }
 
-    BackgroundRenderer.BACKGROUND_COLOR = value;
-    this.clear();
-    this.render();
+    if (this._context) {
+      this._context.backgroundColor = value;
+    } else {
+      BackgroundRenderer.BACKGROUND_COLOR = value;
+    }
+    this._requestRender();
+  }
+
+  public get backgroundColor() {
+    return this._context?.backgroundColor ?? BackgroundRenderer.BACKGROUND_COLOR;
   }
 
   /**
@@ -246,14 +343,8 @@ export class BackgroundRenderer extends Renderer {
       throw new Error(`invalid image property ${key}. Valid properties are ${ImageProperties.join(', ')}`);
     }
 
-    if (!this.ctx) {
-      return;
-    }
-
     Object.assign(this.options, { [key]: value });
-
-    this.clear();
-    this.render();
+    this._requestRender();
   }
 
   public get image() {
@@ -268,95 +359,81 @@ export class BackgroundRenderer extends Renderer {
    * 重新变化尺寸后，需要重新计算图像偏移位置
    */
   public resize(width: number, height: number) {
-    super.resize(width, height);
+    this.options.width = width;
+    this.options.height = height;
     this._setImageOffset();
   }
 
-  public destroy() {
-    this.clear();
-    this.canvas.remove();
+  public clear() {
+    // 背景清空由统一渲染帧完成
   }
 
-  public clear() {
-    if (!this.ctx) {
-      return;
+  /**
+   * 计算当前帧的背景渲染参数并同步更新 axis.safeZone
+   */
+  public getRenderState(): BackgroundRenderState {
+    const currentAxis = this._context?.axis ?? axis;
+    const bgColor = this.backgroundColor;
+
+    if (!this._image || !currentAxis) {
+      return {
+        image: this._image,
+        backgroundColor: bgColor,
+        centerX: 0,
+        centerY: 0,
+        drawWidth: 0,
+        drawHeight: 0,
+        rotate: this._rotate,
+        brightness: this.options.brightness ?? 0,
+        contrast: this.options.contrast ?? 0,
+        saturation: this.options.saturation ?? 0,
+        effectiveScale: 1,
+      };
     }
 
-    const { canvas } = this;
+    const { scale } = currentAxis;
+    const coord = currentAxis.getScaledCoord(this._initialCoordinate);
 
-    // 清除画布，包括旋转后的画布
-    this.ctx.save();
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.clearRect(0, 0, canvas.width * 10, canvas.height * 10);
-    this.ctx.restore();
+    const rotatedDrawW = this._rotatedWidth * scale;
+    const rotatedDrawH = this._rotatedHeight * scale;
+
+    currentAxis.setSafeZone({
+      minX: coord.x,
+      minY: coord.y,
+      maxX: coord.x + rotatedDrawW,
+      maxY: coord.y + rotatedDrawH,
+    });
+
+    const drawWidth = this._unRotatedWidth * scale;
+    const drawHeight = this._unRotatedHeight * scale;
+    const effectiveScale = this._image.width > 0 ? drawWidth / this._image.width : 1;
+
+    return {
+      image: this._image,
+      backgroundColor: bgColor,
+      centerX: coord.x + rotatedDrawW / 2,
+      centerY: coord.y + rotatedDrawH / 2,
+      drawWidth,
+      drawHeight,
+      rotate: this._rotate,
+      brightness: this.options.brightness ?? 0,
+      contrast: this.options.contrast ?? 0,
+      saturation: this.options.saturation ?? 0,
+      effectiveScale,
+    };
   }
 
   public render() {
-    const {
-      ctx,
-      canvas,
-      _initialCoordinate,
-      _rotatedWidth,
-      _rotatedHeight,
-      _unRotatedWidth,
-      _unRotatedHeight,
-      options,
-    } = this;
-
-    if (!ctx) {
-      return;
-    }
-
-    if (!this._image) {
-      return;
-    }
-
-    const { scale } = axis!;
-
-    const coord = axis!.getScaledCoord(_initialCoordinate);
-
-    const bbox = {
-      minX: coord.x,
-      minY: coord.y,
-      maxX: coord.x + _rotatedWidth * scale,
-      maxY: coord.y + _rotatedHeight * scale,
-    };
-
-    // 更新图片区域
-    axis!.setSafeZone(bbox);
-
-    ctx.save();
-
-    ctx.fillStyle = BackgroundRenderer.BACKGROUND_COLOR;
-    // 整个画布填充背景色
-    // 避免网页缩放后清空画布不完全
-    ctx.fillRect(0, 0, canvas.width * 10, canvas.height * 10);
-
-    ctx.restore();
-    ctx.save();
-
-    // 将坐标原点移到图片中心
-    ctx.translate(coord.x + (_rotatedWidth * scale) / 2, coord.y + (_rotatedHeight * scale) / 2);
-    // 执行旋转操作
-    const angleInRadians = (this._rotate * Math.PI) / 180;
-
-    ctx.rotate(angleInRadians);
-
-    ctx.filter = `brightness(${options.brightness! + 100}%) contrast(${options.contrast! + 100}%) saturate(${
-      options.saturation! + 100
-    }%)`;
-
-    // 将坐标原点移回画布左上角，并画出图像
-    ctx.drawImage(
-      this._image,
-      (-_unRotatedWidth * scale) / 2,
-      (-_unRotatedHeight * scale) / 2,
-      _unRotatedWidth * scale,
-      _unRotatedHeight * scale,
-    );
-
-    ctx.restore();
-
+    // 兼容历史调用：更新 safeZone（真正绘制由统一 RenderFrame 驱动）
+    this.getRenderState();
     return this;
+  }
+
+  public destroy() {
+    this._loadToken += 1;
+    this._image = null;
+    this._renderer = null;
+    this._onRequestRender = undefined;
+    this.removeAllListeners();
   }
 }

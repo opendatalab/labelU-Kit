@@ -1,12 +1,23 @@
 import type { AxisParams } from '../core/Axis';
 import { Axis } from '../core/Axis';
+import { getActiveEngineContext, registerSingletonSync } from '../core/EngineContext';
 
 let axis: Axis | null = null;
 
-export function createAxis(params: AxisParams) {
-  axis = new Axis(params);
+registerSingletonSync((ctx) => {
+  axis = ctx?.axis ?? null;
+});
 
-  return axis;
+export function createAxis(params: AxisParams) {
+  const ctx = getActiveEngineContext();
+  const instance = new Axis(params);
+
+  if (ctx) {
+    ctx.axis = instance;
+  }
+  axis = instance;
+
+  return instance;
 }
 
 export { axis };

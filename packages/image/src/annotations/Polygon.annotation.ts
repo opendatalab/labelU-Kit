@@ -3,7 +3,6 @@ import type { ILabel } from '@labelu/interface';
 import Color from 'color';
 
 import uid from '@/utils/uid';
-import { DomPortal } from '@/core/DomPortal';
 
 import type { BasicImageAnnotation } from '../interface';
 import type { AnnotationParams } from './Annotation';
@@ -15,6 +14,7 @@ import type { Group, AxisPoint } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
 import { eventEmitter } from '../singletons';
+import { getActiveEngineContext } from '../core/EngineContext';
 
 export interface PolygonData extends BasicImageAnnotation {
   points: PointItem[];
@@ -42,7 +42,7 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   /**
@@ -57,11 +57,21 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
     return AnnotationLine.chunk([lastPoint, ...controlPoints.slice(0, controlPoints.length - 1)], 2);
   }
 
+  private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
+
   static buildLabelMapping(labels: ILabel[]) {
-    AnnotationPolygon.labelStatic = new LabelBase(labels);
+    const base = new LabelBase(labels);
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.setLabelBase('polygon', base);
+    } else {
+      AnnotationPolygon._fallbackLabelStatic = base;
+    }
   }
 
-  static labelStatic: LabelBase;
+  static get labelStatic(): LabelBase {
+    return getActiveEngineContext()?.getLabelBase('polygon') ?? AnnotationPolygon._fallbackLabelStatic;
+  }
 
   private _setupShapes() {
     const { data, group, labelColor, strokeColor, style } = this;
@@ -105,60 +115,67 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
     const labelText = AnnotationPolygon.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationPolygon.labelStatic.getAttributeTexts(data.label, data.attributes);
 
-    this.doms.push(
-      new DomPortal({
-        content: this.generateLabelDom(labelText),
-        getPosition: (shape, container) => {
-          // 找到group中y最小的点
+    this.textLabels.push({
+      id: `${data.id}-label`,
+      text: this.formatLabelText(labelText),
+      backgroundColor: this.labelColor,
+      textColor: '#fff',
+      fontSize: 12,
+      paddingX: 3,
+      paddingY: 1,
+      opacity: visible ? 1 : 0,
+      visible,
+      order: data.order,
+      onTop: false,
+      bindShape: group.shapes[0],
+      getPosition: (shape, size) => {
+        // 找到group中y最小的点
+        let point = shape.dynamicCoordinate[0];
+
+        for (const coord of shape.dynamicCoordinate) {
+          if (coord.y < point.y) {
+            point = coord;
+          }
+        }
+
+        return {
+          x: point.x,
+          y: point.y - size.height - Annotation.strokeWidth - 2,
+        };
+      },
+    });
+
+    if (attributesText) {
+      this.textLabels.push({
+        id: `${data.id}-attr`,
+        text: attributesText,
+        backgroundColor: this.labelColor,
+        textColor: '#fff',
+        fontSize: 12,
+        maxWidth: 192,
+        paddingX: 3,
+        paddingY: 1,
+        opacity: visible ? 1 : 0,
+        visible,
+        order: data.order,
+        onTop: false,
+        bindShape: group.shapes[0],
+        getPosition: (shape) => {
+          // 找到group中y最大的点
           let point = shape.dynamicCoordinate[0];
 
           for (const coord of shape.dynamicCoordinate) {
-            if (coord.y < point.y) {
+            if (coord.y > point.y) {
               point = coord;
             }
           }
 
           return {
             x: point.x,
-            y: point.y - container.clientHeight - Annotation.strokeWidth - 2,
+            y: point.y + Annotation.strokeWidth + 4,
           };
         },
-        order: data.order,
-        preventPointerEvents: true,
-        bindShape: group.shapes[0],
-        style: {
-          display: visible ? 'block' : 'none',
-        },
-      }),
-    );
-
-    if (attributesText) {
-      this.doms.push(
-        new DomPortal({
-          content: this.generateAttributeDom(attributesText),
-          getPosition: (shape, container) => {
-            // 找到group中y最大的点
-            let point = shape.dynamicCoordinate[0];
-
-            for (const coord of shape.dynamicCoordinate) {
-              if (coord.y > point.y) {
-                point = coord;
-              }
-            }
-
-            return {
-              x: point.x,
-              y: point.y + container.clientHeight + Annotation.strokeWidth + 2,
-            };
-          },
-          order: data.order,
-          preventPointerEvents: true,
-          bindShape: group.shapes[0],
-          style: {
-            display: visible ? 'block' : 'none',
-          },
-        }),
-      );
+      });
     }
   }
 
@@ -224,6 +241,6 @@ export class AnnotationPolygon extends Annotation<PolygonData, PolygonStyle> {
 
   public destroy(): void {
     super.destroy();
-    eventEmitter.off(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

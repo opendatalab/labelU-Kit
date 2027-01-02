@@ -1,54 +1,34 @@
 import EventEmitter from 'eventemitter3';
 
-import type { EInternalEvent } from '../enums';
+import type { EventName } from '../core/EngineContext';
+import { getActiveEngineContext } from '../core/EngineContext';
 
-export type EventName =
-  | EInternalEvent
-  | 'hover'
-  | 'move'
-  | 'change'
-  | 'zoom'
-  | 'select'
-  | 'unselect'
-  | 'add'
-  | 'delete'
-  | 'relatedRelationDelete'
-  | 'clear'
-  | 'load'
-  | 'labelChange'
-  | 'attributesChange'
-  | 'backgroundImageLoaded'
-  | 'toolChange'
-  | 'click'
-  | 'mouseup'
-  | 'dblclick'
-  | 'error'
-  | 'rightClick'
-  | 'contextmenu'
-  | 'relationModeStart'
-  | 'relationModeEnd'
-  | 'relationCreated';
+export type { EventName };
 
-const eventEmitter = new EventEmitter();
+const fallbackEmitter = new EventEmitter();
+
+function getEmitter() {
+  return getActiveEngineContext()?.eventEmitter ?? fallbackEmitter;
+}
 
 function on(name: EventName, callback: (...args: any[]) => void) {
-  return eventEmitter.on(name, callback);
+  return getEmitter().on(name, callback);
 }
 
 function once(name: EventName, callback: (...args: any[]) => void) {
-  return eventEmitter.once(name, callback);
+  return getEmitter().once(name, callback);
 }
 
 function off(name: EventName, callback: (...args: any[]) => void) {
-  return eventEmitter.off(name, callback);
+  return getEmitter().off(name, callback);
 }
 
 function emit(name: EventName, ...args: any[]) {
-  return eventEmitter.emit(name, ...args);
+  return getEmitter().emit(name, ...args);
 }
 
 function removeAllListeners() {
-  return eventEmitter.removeAllListeners();
+  return getEmitter().removeAllListeners();
 }
 
 export { on, once, off, emit, removeAllListeners };

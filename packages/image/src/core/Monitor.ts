@@ -4,6 +4,8 @@ import { EInternalEvent } from '../enums';
 import { axis, eventEmitter, rbush } from '../singletons';
 import type { AnnotationShape, AnnotationTool, GroupInAnnotation, ToolName } from '../interface';
 import { Group } from '../shapes';
+import type { EngineContext } from './EngineContext';
+import { getActiveEngineContext, runWithEngineContext } from './EngineContext';
 
 const keyEventMapping = {
   Space: EInternalEvent.Space,
@@ -28,6 +30,12 @@ export interface MonitorOption {
  * @description 用于监控画布的变化，包括画布的大小、缩放比例、偏移量等
  */
 export class Monitor {
+  private static _instances: Set<Monitor> = new Set();
+
+  private static _activeInstance: Monitor | null = null;
+
+  private _context: EngineContext | null = null;
+
   private _canvas: HTMLCanvasElement;
 
   public hoveredGroup: GroupInAnnotation | null = null;
@@ -60,11 +68,58 @@ export class Monitor {
       throw Error('canvas is required');
     }
 
+    this._context = getActiveEngineContext();
     this._canvas = canvas;
     this._options = options;
     this._enabled = true;
 
+    Monitor._instances.add(this);
+    Monitor._activeInstance = this;
+
     this._bindEvents();
+  }
+
+  private get _emitter() {
+    return this._context?.eventEmitter ?? eventEmitter;
+  }
+
+  private _isKeyboardTarget() {
+    return Monitor._instances.size <= 1 || Monitor._activeInstance === this;
+  }
+
+  private _handleFocusEnter = () => {
+    Monitor._activeInstance = this;
+  };
+
+  private _bindCanvasEvents(canvas: HTMLCanvasElement) {
+    canvas.addEventListener('mouseenter', this._handleFocusEnter, false);
+    canvas.addEventListener('mousedown', this._handleMouseDown, false);
+    canvas.addEventListener('contextmenu', this._handleContextMenu, false);
+    canvas.addEventListener('mousemove', this._handleMouseMove, false);
+    canvas.addEventListener('mouseup', this._handleMouseUp, false);
+    canvas.addEventListener('wheel', this._handleWheel, false);
+  }
+
+  private _unbindCanvasEvents(canvas: HTMLCanvasElement) {
+    canvas.removeEventListener('mouseenter', this._handleFocusEnter);
+    canvas.removeEventListener('mousedown', this._handleMouseDown);
+    canvas.removeEventListener('contextmenu', this._handleContextMenu);
+    canvas.removeEventListener('mousemove', this._handleMouseMove);
+    canvas.removeEventListener('mouseup', this._handleMouseUp);
+    canvas.removeEventListener('wheel', this._handleWheel);
+  }
+
+  /**
+   * 渲染后端热降级（WebGL2 -> Canvas2D）替换 <canvas> 元素时，无缝迁移 DOM 事件监听。
+   */
+  public setCanvas(newCanvas: HTMLCanvasElement) {
+    if (!newCanvas || newCanvas === this._canvas) {
+      return;
+    }
+
+    this._unbindCanvasEvents(this._canvas);
+    this._canvas = newCanvas;
+    this._bindCanvasEvents(this._canvas);
   }
 
   private _bindEvents() {
@@ -72,17 +127,13 @@ export class Monitor {
     /**
      * NOTE: 画布元素的事件监听都应该在这里绑定，而不是在分散具体的工具中绑定
      */
-    _canvas.addEventListener('mousedown', this._handleMouseDown, false);
-    _canvas.addEventListener('contextmenu', this._handleContextMenu, false);
-    _canvas.addEventListener('mousemove', this._handleMouseMove, false);
-    _canvas.addEventListener('mouseup', this._handleMouseUp, false);
-    _canvas.addEventListener('wheel', this._handleWheel, false);
+    this._bindCanvasEvents(_canvas);
     document.addEventListener('keydown', this._handleKeyDown, false);
     document.addEventListener('keyup', this._handleKeyUp, false);
 
-    eventEmitter.on(EInternalEvent.RightMouseUpWithoutAxisChange, this._handleRightMouseUp);
-    eventEmitter.on('delete', this._updateOrderIndexedAnnotationIds);
-    eventEmitter.on('clear', this._handleClear);
+    this._emitter.on(EInternalEvent.RightMouseUpWithoutAxisChange, this._handleRightMouseUp);
+    this._emitter.on('delete', this._updateOrderIndexedAnnotationIds);
+    this._emitter.on('clear', this._handleClear);
   }
 
   private _handleContextMenu = (e: MouseEvent) => {
@@ -99,49 +150,52 @@ export class Monitor {
   }
 
   private _handleKeyDown = (e: KeyboardEvent) => {
-    // 输入类的元素不触发快捷键
-    if (this._isEditableTarget(e.target)) {
+    if (!this._isKeyboardTarget() || this._isEditableTarget(e.target)) {
       return;
     }
 
-    const isSpace = e.key === ' ';
-    const mappedEvent = isSpace ? EInternalEvent.Space : keyEventMapping[e.key as EventKeyName];
+    runWithEngineContext(this._context, () => {
+      const isSpace = e.key === ' ';
+      const mappedEvent = isSpace ? EInternalEvent.Space : keyEventMapping[e.key as EventKeyName];
 
-    if (mappedEvent) {
-      e.preventDefault();
-      this._updateKeyStatus(e.key, true);
+      if (mappedEvent) {
+        e.preventDefault();
+        this._updateKeyStatus(e.key, true);
+
+        if (!config?.editable && !isSpace) {
+          return;
+        }
+
+        this._emitter.emit(mappedEvent, e);
+      }
 
       if (!config?.editable && !isSpace) {
         return;
       }
 
-      eventEmitter.emit(mappedEvent, e);
-    }
-
-    if (!config?.editable && !isSpace) {
-      return;
-    }
-
-    eventEmitter.emit(EInternalEvent.KeyDown, e);
+      this._emitter.emit(EInternalEvent.KeyDown, e);
+    });
   };
 
   private _handleKeyUp = (e: KeyboardEvent) => {
-    if (this._isEditableTarget(e.target)) {
+    if (!this._isKeyboardTarget() || this._isEditableTarget(e.target)) {
       return;
     }
 
-    const isSpace = e.key === ' ';
+    runWithEngineContext(this._context, () => {
+      const isSpace = e.key === ' ';
 
-    if (isSpace || keyEventMapping[e.key as EventKeyName]) {
-      e.preventDefault();
-      this._updateKeyStatus(e.key, false);
-    }
+      if (isSpace || keyEventMapping[e.key as EventKeyName]) {
+        e.preventDefault();
+        this._updateKeyStatus(e.key, false);
+      }
 
-    if (!config?.editable && !isSpace) {
-      return;
-    }
+      if (!config?.editable && !isSpace) {
+        return;
+      }
 
-    eventEmitter.emit(EInternalEvent.KeyUp, e);
+      this._emitter.emit(EInternalEvent.KeyUp, e);
+    });
   };
 
   private _updateKeyStatus(key: string, value: boolean) {
@@ -205,11 +259,15 @@ export class Monitor {
       return;
     }
 
-    if (e.button === 0) {
-      eventEmitter.emit(EInternalEvent.LeftMouseDown, e);
-    } else if (e.button === 2) {
-      eventEmitter.emit(EInternalEvent.RightMouseDown, e);
-    }
+    Monitor._activeInstance = this;
+
+    runWithEngineContext(this._context, () => {
+      if (e.button === 0) {
+        this._emitter.emit(EInternalEvent.LeftMouseDown, e);
+      } else if (e.button === 2) {
+        this._emitter.emit(EInternalEvent.RightMouseDown, e);
+      }
+    });
   };
 
   private _handleMouseMove = (e: MouseEvent) => {
@@ -219,8 +277,10 @@ export class Monitor {
 
     e.preventDefault();
 
-    eventEmitter.emit(EInternalEvent.MouseMove, e);
-    this._handleMouseOver(e);
+    runWithEngineContext(this._context, () => {
+      this._emitter.emit(EInternalEvent.MouseMove, e);
+      this._handleMouseOver(e);
+    });
   };
 
   private _handleMouseUp = (e: MouseEvent) => {
@@ -230,19 +290,24 @@ export class Monitor {
 
     e.preventDefault();
 
-    if (e.button === 0) {
-      eventEmitter.emit(EInternalEvent.LeftMouseUp, e);
-    } else if (e.button === 2) {
-      eventEmitter.emit(EInternalEvent.RightMouseUp, e);
-    }
+    runWithEngineContext(this._context, () => {
+      if (e.button === 0) {
+        this._emitter.emit(EInternalEvent.LeftMouseUp, e);
+      } else if (e.button === 2) {
+        this._emitter.emit(EInternalEvent.RightMouseUp, e);
+      }
 
-    eventEmitter.emit('mouseup', e);
+      this._emitter.emit('mouseup', e);
+    });
   };
 
   private _handleWheel = (e: WheelEvent) => {
     e.preventDefault();
+    Monitor._activeInstance = this;
 
-    eventEmitter.emit(EInternalEvent.Wheel, e);
+    runWithEngineContext(this._context, () => {
+      this._emitter.emit(EInternalEvent.Wheel, e);
+    });
   };
 
   /**
@@ -430,16 +495,17 @@ export class Monitor {
   public destroy() {
     const { _canvas } = this;
 
-    _canvas.removeEventListener('mousedown', this._handleMouseDown);
-    _canvas.removeEventListener('contextmenu', this._handleContextMenu);
-    _canvas.removeEventListener('mousemove', this._handleMouseMove);
-    _canvas.removeEventListener('mouseup', this._handleMouseUp);
-    _canvas.removeEventListener('wheel', this._handleWheel);
+    Monitor._instances.delete(this);
+    if (Monitor._activeInstance === this) {
+      Monitor._activeInstance = Monitor._instances.values().next().value ?? null;
+    }
+
+    this._unbindCanvasEvents(_canvas);
     document.removeEventListener('keydown', this._handleKeyDown);
     document.removeEventListener('keyup', this._handleKeyUp);
 
-    eventEmitter.off(EInternalEvent.RightMouseUpWithoutAxisChange, this._handleRightMouseUp);
-    eventEmitter.off('delete', this._updateOrderIndexedAnnotationIds);
-    eventEmitter.off('clear', this._handleClear);
+    this._emitter.off(EInternalEvent.RightMouseUpWithoutAxisChange, this._handleRightMouseUp);
+    this._emitter.off('delete', this._updateOrderIndexedAnnotationIds);
+    this._emitter.off('clear', this._handleClear);
   }
 }

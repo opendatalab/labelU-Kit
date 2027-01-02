@@ -1,9 +1,31 @@
 import { CustomRBush } from '../core/CustomRBush';
+import { getActiveEngineContext, registerSingletonSync } from '../core/EngineContext';
 
-/**
- * 以 R-Tree 为基础的空间索引
- * 使用 rbush，用于吸附和高亮等交互
- *
- * @see https://github.com/mourner/rbush#readme
- */
-export const rbush = new CustomRBush();
+let fallbackRBush: CustomRBush | null = null;
+
+function getFallbackRBush() {
+  if (!fallbackRBush) {
+    fallbackRBush = new CustomRBush();
+  }
+  return fallbackRBush;
+}
+
+let rbush: CustomRBush = getFallbackRBush();
+
+registerSingletonSync((ctx) => {
+  rbush = ctx?.rbush ?? getFallbackRBush();
+});
+
+export function createRBush() {
+  const ctx = getActiveEngineContext();
+  const instance = new CustomRBush(ctx ?? undefined);
+
+  if (ctx) {
+    ctx.rbush = instance;
+  }
+  rbush = instance;
+
+  return instance;
+}
+
+export { rbush };

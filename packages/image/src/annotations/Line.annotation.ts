@@ -1,8 +1,6 @@
 import type { ILabel } from '@labelu/interface';
 import Color from 'color';
 
-import { DomPortal } from '@/core/DomPortal';
-
 import type { BasicImageAnnotation } from '../interface';
 import type { AnnotationParams } from './Annotation';
 import { Annotation } from './Annotation';
@@ -14,6 +12,7 @@ import { Spline, ShapeText } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
 import { eventEmitter } from '../singletons';
+import { getActiveEngineContext } from '../core/EngineContext';
 
 export interface PointItem extends AxisPoint {
   id: string;
@@ -43,14 +42,24 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
+
+  private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
 
   static buildLabelMapping(labels: ILabel[]) {
-    AnnotationLine.labelStatic = new LabelBase(labels);
+    const base = new LabelBase(labels);
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.setLabelBase('line', base);
+    } else {
+      AnnotationLine._fallbackLabelStatic = base;
+    }
   }
 
-  static labelStatic: LabelBase;
+  static get labelStatic(): LabelBase {
+    return getActiveEngineContext()?.getLabelBase('line') ?? AnnotationLine._fallbackLabelStatic;
+  }
 
   static chunk(arr: any[], size: number) {
     const result = [];
@@ -133,38 +142,45 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
     const labelText = AnnotationLine.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationLine.labelStatic.getAttributeTexts(data.label, data.attributes);
 
-    this.doms.push(
-      new DomPortal({
-        content: this.generateLabelDom(labelText),
-        getPosition: (shape, container) => ({
-          x: shape.dynamicCoordinate[0].x,
-          y: shape.dynamicCoordinate[0].y - container.clientHeight,
-        }),
-        order: data.order,
-        preventPointerEvents: true,
-        bindShape: group.shapes[0] as Line,
-        style: {
-          display: visible ? 'block' : 'none',
-        },
+    this.textLabels.push({
+      id: `${data.id}-label`,
+      text: this.formatLabelText(labelText),
+      backgroundColor: this.labelColor,
+      textColor: '#fff',
+      fontSize: 12,
+      paddingX: 3,
+      paddingY: 1,
+      opacity: visible ? 1 : 0,
+      visible,
+      order: data.order,
+      onTop: false,
+      bindShape: group.shapes[0] as Line,
+      getPosition: (shape, size) => ({
+        x: shape.dynamicCoordinate[0].x,
+        y: shape.dynamicCoordinate[0].y - size.height,
       }),
-    );
+    });
 
     if (attributesText) {
-      this.doms.push(
-        new DomPortal({
-          content: this.generateAttributeDom(attributesText),
-          getPosition: (shape) => ({
-            x: shape.dynamicCoordinate[0].x,
-            y: shape.dynamicCoordinate[0].y,
-          }),
-          order: data.order,
-          preventPointerEvents: true,
-          bindShape: group.shapes[0],
-          style: {
-            display: visible ? 'block' : 'none',
-          },
+      this.textLabels.push({
+        id: `${data.id}-attr`,
+        text: attributesText,
+        backgroundColor: this.labelColor,
+        textColor: '#fff',
+        fontSize: 12,
+        maxWidth: 192,
+        paddingX: 3,
+        paddingY: 1,
+        opacity: visible ? 1 : 0,
+        visible,
+        order: data.order,
+        onTop: false,
+        bindShape: group.shapes[0],
+        getPosition: (shape) => ({
+          x: shape.dynamicCoordinate[0].x,
+          y: shape.dynamicCoordinate[0].y,
         }),
-      );
+      });
     }
   }
 
@@ -216,6 +232,6 @@ export class AnnotationLine extends Annotation<LineData, LineStyle> {
 
   public destroy(): void {
     super.destroy();
-    eventEmitter.off(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

@@ -1,86 +1,138 @@
 import EventEmitter from 'eventemitter3';
 
+import { Canvas2DBackend } from '../renderer/Canvas2DBackend';
+import { WebGL2Backend } from '../renderer/WebGL2Backend';
+import type { ActiveBackendType, IRenderBackend, RenderBackendMode, RenderFrameData } from '../renderer/types';
+
 export interface RendererOptions {
   container: HTMLElement;
   width: number;
   height: number;
   zIndex: number;
+  mode?: RenderBackendMode;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+  onBackendDowngraded?: (canvas: HTMLCanvasElement, reason: string) => void;
 }
 
+/**
+ * 统一渲染器门面：
+ * - 默认优先尝试 WebGL2Backend（失败或命中软件渲染时自动回落 Canvas2DBackend）
+ * - 支持运行时因非 CORS 图片等原因热降级至 Canvas2DBackend，并通知 Monitor 重新绑定画布事件
+ */
 export class Renderer extends EventEmitter {
-  public ratio: number = 1;
-
   public options: RendererOptions;
 
-  public canvas: HTMLCanvasElement = document.createElement('canvas');
+  public backend: IRenderBackend;
 
-  public ctx: CanvasRenderingContext2D | null = null;
+  private _currentImage: HTMLImageElement | null = null;
 
   constructor(options: RendererOptions) {
     super();
 
-    const { container } = options;
+    this.options = {
+      ...options,
+      width: options.width || options.container.clientWidth || 1,
+      height: options.height || options.container.clientHeight || 1,
+      mode: options.mode ?? 'auto',
+    };
 
-    this.options = options;
-    this.ratio = window.devicePixelRatio || 1;
-    this.ctx = this.canvas.getContext('2d');
-    this.ctx!.imageSmoothingEnabled = false;
-
-    if (container) {
-      container.appendChild(this.canvas);
-
-      const width = options.width || container.clientWidth;
-      const height = options.height || container.clientHeight;
-
-      this.canvas.style.position = 'absolute';
-      this.canvas.style.width = `${width}px`;
-      this.canvas.style.height = `${height}px`;
-      this.canvas.style.left = '0';
-      this.canvas.style.top = '0';
-      this.canvas.style.zIndex = '' + options.zIndex;
-
-      this.canvas.width = width * this.ratio;
-      this.canvas.height = height * this.ratio;
-
-      // 解决canvas绘制模糊问题
-      // this.ctx?.translate(0.5, 0.5);
-      this.ctx?.scale(this.ratio, this.ratio);
-    }
+    this.backend = this._createInitialBackend();
   }
 
-  public clear(x1?: number, y1?: number, x2?: number, y2?: number) {
-    const { ctx, canvas } = this;
+  private _createInitialBackend(): IRenderBackend {
+    const { container, width, height, zIndex, mode, onContextLost, onContextRestored } = this.options;
 
-    if (!ctx) {
-      return;
+    if (mode !== 'canvas2d') {
+      const webgl = WebGL2Backend.tryCreate({
+        container,
+        width,
+        height,
+        zIndex,
+        onContextLost,
+        onContextRestored,
+      });
+      if (webgl) {
+        return webgl;
+      }
     }
 
-    if (x1 && y1 && x2 && y2) {
-      ctx.clearRect(x1, y1, x2, y2);
-    } else {
-      // 避免网页缩放后清空画布不完全
-      ctx.clearRect(0, 0, canvas.width * 10, canvas.height * 10);
+    return new Canvas2DBackend({
+      container,
+      width,
+      height,
+      zIndex,
+    });
+  }
+
+  public get backendType(): ActiveBackendType {
+    return this.backend.type;
+  }
+
+  public get canvas(): HTMLCanvasElement {
+    return this.backend.canvas;
+  }
+
+  public get ctx(): CanvasRenderingContext2D | null {
+    return this.backend.ctx;
+  }
+
+  public get ratio(): number {
+    return this.backend.ratio;
+  }
+
+  public setImage(image: HTMLImageElement | null): boolean {
+    this._currentImage = image;
+    return this.backend.setImage(image);
+  }
+
+  /**
+   * 运行时从 WebGL2 无缝降级到 Canvas 2D（如遇到未配置 CORS 的外部图片）。
+   */
+  public downgradeToCanvas2D(reason: string): boolean {
+    if (this.backend.type === 'canvas2d') {
+      return false;
     }
+
+    // eslint-disable-next-line no-console
+    console.warn(`[labelu/image] Falling back from WebGL2 to Canvas 2D: ${reason}`);
+
+    const { container, width, height, zIndex, onBackendDowngraded } = this.options;
+    const oldBackend = this.backend;
+
+    const fallback = new Canvas2DBackend({
+      container,
+      width,
+      height,
+      zIndex,
+    });
+
+    if (this._currentImage) {
+      fallback.setImage(this._currentImage);
+    }
+
+    oldBackend.destroy();
+    this.backend = fallback;
+    onBackendDowngraded?.(fallback.canvas, reason);
+    return true;
+  }
+
+  public renderFrame(frame: RenderFrameData) {
+    this.backend.renderFrame(frame);
+  }
+
+  public clear(_x1?: number, _y1?: number, _x2?: number, _y2?: number) {
+    this.backend.clear();
   }
 
   public resize(width: number, height: number) {
-    const { canvas } = this;
-
-    // 每次 resize 时重新获取 devicePixelRatio，避免浏览器缩放或全屏切换后坐标偏移
-    this.ratio = window.devicePixelRatio || 1;
-
-    canvas.width = width * this.ratio;
-    canvas.height = height * this.ratio;
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
     this.options.width = width;
     this.options.height = height;
-
-    this.ctx?.scale(this.ratio, this.ratio);
+    this.backend.resize(width, height);
   }
 
   public destroy() {
-    this.clear();
-    this.canvas.remove();
+    this.backend.destroy();
+    this._currentImage = null;
   }
 }

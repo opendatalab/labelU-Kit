@@ -12,7 +12,7 @@ import type { Group } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
 import { eventEmitter } from '../singletons';
-import { DomPortal } from '../core/DomPortal';
+import { getActiveEngineContext } from '../core/EngineContext';
 
 export interface RectData extends BasicImageAnnotation {
   x: number;
@@ -37,14 +37,24 @@ export class AnnotationRect extends Annotation<RectData, RectStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
+
+  private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
 
   static buildLabelMapping(labels: ILabel[]) {
-    AnnotationRect.labelStatic = new LabelBase(labels);
+    const base = new LabelBase(labels);
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.setLabelBase('rect', base);
+    } else {
+      AnnotationRect._fallbackLabelStatic = base;
+    }
   }
 
-  static labelStatic: LabelBase;
+  static get labelStatic(): LabelBase {
+    return getActiveEngineContext()?.getLabelBase('rect') ?? AnnotationRect._fallbackLabelStatic;
+  }
 
   private _setupShapes() {
     const { data, group, style, strokeColor } = this;
@@ -71,38 +81,45 @@ export class AnnotationRect extends Annotation<RectData, RectStyle> {
     const labelText = AnnotationRect.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationRect.labelStatic.getAttributeTexts(data.label, data.attributes);
 
-    this.doms.push(
-      new DomPortal({
-        content: this.generateLabelDom(labelText),
-        getPosition: (shape, container) => ({
-          x: shape.dynamicCoordinate[0].x - Annotation.strokeWidth / 2,
-          y: shape.dynamicCoordinate[0].y - container.clientHeight,
-        }),
-        order: data.order,
-        preventPointerEvents: true,
-        bindShape: group.shapes[0] as Rect,
-        style: {
-          display: visible ? 'block' : 'none',
-        },
+    this.textLabels.push({
+      id: `${data.id}-label`,
+      text: this.formatLabelText(labelText),
+      backgroundColor: this.labelColor,
+      textColor: '#fff',
+      fontSize: 12,
+      paddingX: 3,
+      paddingY: 1,
+      opacity: visible ? 1 : 0,
+      visible,
+      order: data.order,
+      onTop: false,
+      bindShape: group.shapes[0] as Rect,
+      getPosition: (shape, size) => ({
+        x: shape.dynamicCoordinate[0].x - Annotation.strokeWidth / 2,
+        y: shape.dynamicCoordinate[0].y - size.height,
       }),
-    );
+    });
 
     if (attributesText) {
-      this.doms.push(
-        new DomPortal({
-          content: this.generateAttributeDom(attributesText),
-          getPosition: (shape) => ({
-            x: shape.dynamicCoordinate[0].x,
-            y: shape.dynamicCoordinate[0].y + (shape as Rect).dynamicHeight + 5,
-          }),
-          order: data.order,
-          preventPointerEvents: true,
-          bindShape: group.shapes[0] as Rect,
-          style: {
-            display: visible ? 'block' : 'none',
-          },
+      this.textLabels.push({
+        id: `${data.id}-attr`,
+        text: attributesText,
+        backgroundColor: this.labelColor,
+        textColor: '#fff',
+        fontSize: 12,
+        maxWidth: 192,
+        paddingX: 3,
+        paddingY: 1,
+        opacity: visible ? 1 : 0,
+        visible,
+        order: data.order,
+        onTop: false,
+        bindShape: group.shapes[0] as Rect,
+        getPosition: (shape) => ({
+          x: shape.dynamicCoordinate[0].x,
+          y: shape.dynamicCoordinate[0].y + (shape as Rect).dynamicHeight + 5,
         }),
-      );
+      });
     }
   }
 
@@ -164,6 +181,6 @@ export class AnnotationRect extends Annotation<RectData, RectStyle> {
 
   public destroy(): void {
     super.destroy();
-    eventEmitter.off(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

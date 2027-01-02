@@ -5,6 +5,8 @@ import type { RBushItem } from '../core/CustomRBush';
 import { rbush, eventEmitter, axis } from '../singletons';
 import { EInternalEvent } from '../enums';
 import type { AxisPoint } from './Point.shape';
+import type { EngineContext } from '../core/EngineContext';
+import { getActiveEngineContext } from '../core/EngineContext';
 
 type Coord = AxisPoint | AxisPoint[];
 type CoordinateChangeHandler = () => void;
@@ -13,6 +15,8 @@ type CoordinateChangeHandler = () => void;
  * 画布上的图形对象（基类）
  */
 export class Shape<Style> {
+  protected _context: EngineContext | null = getActiveEngineContext();
+
   private _event = new EventEmitter();
 
   private _cachedRBush: RBushItem | null = null;
@@ -161,15 +165,17 @@ export class Shape<Style> {
   }
 
   private async _bindEvents() {
-    eventEmitter.on(EInternalEvent.AxisChange, this.update);
-    eventEmitter.on(EInternalEvent.LeftMouseUp, this.update);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.on(EInternalEvent.AxisChange, this.update);
+    emitter.on(EInternalEvent.LeftMouseUp, this.update);
   }
 
   private _syncCoordinateToDynamic() {
     const { _coordinate } = this;
+    const currentAxis = this._context?.axis ?? axis;
 
     const newCoordinate = _coordinate.map((point) => {
-      return axis!.getScaledCoord(point);
+      return currentAxis!.getScaledCoord(point);
     });
 
     this._dynamicCoordinate = newCoordinate;
@@ -217,7 +223,7 @@ export class Shape<Style> {
     }
 
     // 延迟到下一次查询前统一应用，避免高频坐标变化时逐条更新空间索引
-    rbush.queueUpdate(this._cachedRBush);
+    (this._context?.rbush ?? rbush).queueUpdate(this._cachedRBush);
   }
 
   public set coordinate(coordinate: AxisPoint[]) {
@@ -273,6 +279,8 @@ export class Shape<Style> {
     for (const handler of this._onCoordinateChangeHandlers) {
       handler();
     }
+
+    this._context?.markDirty({ static: true, draft: true });
   };
 
   public isUnderCursor(_mouseCoord: AxisPoint, _fromGroup?: boolean) {
@@ -292,15 +300,19 @@ export class Shape<Style> {
 
   public destroy() {
     this._onCoordinateChangeHandlers = [];
-    rbush.remove(this._cachedRBush!);
+    if (this._cachedRBush) {
+      (this._context?.rbush ?? rbush).remove(this._cachedRBush);
+    }
     this._event.removeAllListeners();
     this._cachedRBush = null;
-    eventEmitter.off(EInternalEvent.AxisChange, this.update);
-    eventEmitter.off(EInternalEvent.LeftMouseUp, this.update);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.AxisChange, this.update);
+    emitter.off(EInternalEvent.LeftMouseUp, this.update);
   }
 
   public updateStyle(style: Style) {
     this.style = { ...this.style, ...style };
+    this._context?.markDirty({ static: true, draft: true });
   }
 
   // ================= 增加event代理 =================

@@ -36,11 +36,12 @@ export function ToolWrapper<
     constructor(...params: any[]) {
       super(...params);
 
-      eventEmitter.on(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
-      eventEmitter.on(EInternalEvent.MouseMove, this.handleMouseMove);
-      eventEmitter.on(EInternalEvent.Escape, this.handleEscape);
-      eventEmitter.on(EInternalEvent.Delete, this._handleDelete);
-      eventEmitter.on(EInternalEvent.BackSpace, this._handleDelete);
+      const emitter = this._context?.eventEmitter ?? eventEmitter;
+      emitter.on(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
+      emitter.on(EInternalEvent.MouseMove, this.handleMouseMove);
+      emitter.on(EInternalEvent.Escape, this.handleEscape);
+      emitter.on(EInternalEvent.Delete, this._handleDelete);
+      emitter.on(EInternalEvent.BackSpace, this._handleDelete);
     }
 
     private _handleLeftMouseDown = (e: MouseEvent) => {
@@ -174,6 +175,11 @@ export function ToolWrapper<
               dom.hide();
             }
           });
+          item.textLabels.forEach((label) => {
+            label.visible = visible;
+            label.opacity = visible ? 1 : 0;
+          });
+          this._context?.markDirty({ static: true });
         }
       });
 
@@ -224,11 +230,12 @@ export function ToolWrapper<
     public destroy() {
       super.destroy();
 
-      eventEmitter.off(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
-      eventEmitter.off(EInternalEvent.MouseMove, this.handleMouseMove);
-      eventEmitter.off(EInternalEvent.Escape, this.handleEscape);
-      eventEmitter.off(EInternalEvent.Delete, this._handleDelete);
-      eventEmitter.off(EInternalEvent.BackSpace, this._handleDelete);
+      const emitter = this._context?.eventEmitter ?? eventEmitter;
+      emitter.off(EInternalEvent.LeftMouseDown, this._handleLeftMouseDown);
+      emitter.off(EInternalEvent.MouseMove, this.handleMouseMove);
+      emitter.off(EInternalEvent.Escape, this.handleEscape);
+      emitter.off(EInternalEvent.Delete, this._handleDelete);
+      emitter.off(EInternalEvent.BackSpace, this._handleDelete);
     }
   };
 }

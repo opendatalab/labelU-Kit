@@ -13,6 +13,7 @@ import { ShapeText } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
 import { axis, eventEmitter } from '../singletons';
+import { getActiveEngineContext } from '../core/EngineContext';
 import type { PolygonData } from './Polygon.annotation';
 import type { RectData } from './Rect.annotation';
 import type { PointData } from './Point.annotation';
@@ -52,11 +53,21 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
     this._setupEventListeners();
   }
 
+  private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
+
   static buildLabelMapping(labels: ILabel[]) {
-    AnnotationRelation.labelStatic = new LabelBase(labels);
+    const base = new LabelBase(labels);
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.setLabelBase('relation', base);
+    } else {
+      AnnotationRelation._fallbackLabelStatic = base;
+    }
   }
 
-  static labelStatic: LabelBase;
+  static get labelStatic(): LabelBase {
+    return getActiveEngineContext()?.getLabelBase('relation') ?? AnnotationRelation._fallbackLabelStatic;
+  }
 
   /**
    * 将数组分块
@@ -86,7 +97,7 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
   private _setupEventListeners(): void {
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 
   /**
@@ -156,32 +167,33 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
     const line = this._createConnectionLine(sourceCenter, targetCenter, commonStyle);
     group.add(line);
 
-    // 创建标签文本
+    // 创建标签文本（由 WebGL2 TextAtlasPass / Canvas2DBackend 原生旋转绘制）
     const labelText = AnnotationRelation.labelStatic.getLabelText(data.label);
-    this.doms.push(
-      Annotation.createTextDomPortal(
-        this.generateLabelDom(labelText),
-        false, // 标签文本在线条下方
-        data.order,
-        group.shapes[0] as Line,
-        {
-          display: visible ? 'block' : 'none',
-        },
-      ),
+    this.textLabels.push(
+      Annotation.createLineTextLabel({
+        id: `${data.id}-label`,
+        text: this.formatLabelText(labelText),
+        backgroundColor: this.labelColor,
+        isAboveLine: false, // 标签文本在线条下方
+        order: data.order,
+        visible,
+        bindShape: group.shapes[0] as Line,
+      }),
     );
 
     const attributesText = AnnotationRelation.labelStatic.getAttributeTexts(data.label, data.attributes);
     if (attributesText) {
-      this.doms.push(
-        Annotation.createTextDomPortal(
-          this.generateAttributeDom(attributesText),
-          true, // 属性文本在线条上方
-          data.order,
-          group.shapes[0] as Line,
-          {
-            display: visible ? 'block' : 'none',
-          },
-        ),
+      this.textLabels.push(
+        Annotation.createLineTextLabel({
+          id: `${data.id}-attr`,
+          text: attributesText,
+          backgroundColor: this.labelColor,
+          isAboveLine: true, // 属性文本在线条上方
+          order: data.order,
+          visible,
+          bindShape: group.shapes[0] as Line,
+          maxWidth: 192,
+        }),
       );
     }
   }
@@ -244,6 +256,6 @@ export class AnnotationRelation extends Annotation<RelationData, LineStyle> {
    */
   public destroy(): void {
     super.destroy();
-    eventEmitter.off(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

@@ -2,7 +2,6 @@ import type { ILabel } from '@labelu/interface';
 import Color from 'color';
 
 import uid from '@/utils/uid';
-import { DomPortal } from '@/core/DomPortal';
 
 import type { BasicImageAnnotation } from '../interface';
 import type { AnnotationParams } from './Annotation';
@@ -14,6 +13,7 @@ import { ShapeText } from '../shapes/Text.shape';
 import type { Group } from '../shapes';
 import { LabelBase } from './Label.base';
 import { EInternalEvent } from '../enums';
+import { getActiveEngineContext } from '../core/EngineContext';
 
 export type PointData = BasicImageAnnotation & AxisPoint;
 
@@ -33,14 +33,24 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
     this._setupShapes();
     this.group.on(EInternalEvent.MouseOver, this._handleMouseOver);
     this.group.on(EInternalEvent.MouseOut, this._handleMouseOut);
-    eventEmitter.on(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).on(EInternalEvent.NoTarget, this._handleMouseOut);
   }
+
+  private static _fallbackLabelStatic: LabelBase = new LabelBase([]);
 
   static buildLabelMapping(labels: ILabel[]) {
-    AnnotationPoint.labelStatic = new LabelBase(labels);
+    const base = new LabelBase(labels);
+    const ctx = getActiveEngineContext();
+    if (ctx) {
+      ctx.setLabelBase('point', base);
+    } else {
+      AnnotationPoint._fallbackLabelStatic = base;
+    }
   }
 
-  static labelStatic: LabelBase;
+  static get labelStatic(): LabelBase {
+    return getActiveEngineContext()?.getLabelBase('point') ?? AnnotationPoint._fallbackLabelStatic;
+  }
 
   private _setupShapes() {
     const { data, style, group, labelColor, strokeColor } = this;
@@ -66,38 +76,45 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
     const labelText = AnnotationPoint.labelStatic.getLabelText(data.label);
     const attributesText = AnnotationPoint.labelStatic.getAttributeTexts(data.label, data.attributes);
 
-    this.doms.push(
-      new DomPortal({
-        content: this.generateLabelDom(labelText),
-        getPosition: (shape, container) => ({
-          x: shape.dynamicCoordinate[0].x,
-          y: shape.dynamicCoordinate[0].y - container.clientHeight - Annotation.strokeWidth - 4,
-        }),
-        order: data.order,
-        preventPointerEvents: true,
-        bindShape: group.shapes[0],
-        style: {
-          display: visible ? 'block' : 'none',
-        },
+    this.textLabels.push({
+      id: `${data.id}-label`,
+      text: this.formatLabelText(labelText),
+      backgroundColor: this.labelColor,
+      textColor: '#fff',
+      fontSize: 12,
+      paddingX: 3,
+      paddingY: 1,
+      opacity: visible ? 1 : 0,
+      visible,
+      order: data.order,
+      onTop: false,
+      bindShape: group.shapes[0],
+      getPosition: (shape, size) => ({
+        x: shape.dynamicCoordinate[0].x,
+        y: shape.dynamicCoordinate[0].y - size.height - Annotation.strokeWidth - 4,
       }),
-    );
+    });
 
     if (attributesText) {
-      this.doms.push(
-        new DomPortal({
-          content: this.generateAttributeDom(attributesText),
-          getPosition: (shape, container) => ({
-            x: shape.dynamicCoordinate[0].x - container.clientWidth / 2,
-            y: shape.dynamicCoordinate[0].y + 4,
-          }),
-          order: data.order,
-          preventPointerEvents: true,
-          bindShape: group.shapes[0],
-          style: {
-            display: visible ? 'block' : 'none',
-          },
+      this.textLabels.push({
+        id: `${data.id}-attr`,
+        text: attributesText,
+        backgroundColor: this.labelColor,
+        textColor: '#fff',
+        fontSize: 12,
+        maxWidth: 192,
+        paddingX: 3,
+        paddingY: 1,
+        opacity: visible ? 1 : 0,
+        visible,
+        order: data.order,
+        onTop: false,
+        bindShape: group.shapes[0],
+        getPosition: (shape, size) => ({
+          x: shape.dynamicCoordinate[0].x - size.width / 2,
+          y: shape.dynamicCoordinate[0].y + 4,
         }),
-      );
+      });
     }
 
     // const attributesText = AnnotationPoint.labelStatic.getLabelTextWithAttributes(data.label, data.attributes);
@@ -151,6 +168,6 @@ export class AnnotationPoint extends Annotation<PointData, PointStyle> {
 
   public destroy(): void {
     super.destroy();
-    eventEmitter.off(EInternalEvent.NoTarget, this._handleMouseOut);
+    (this._context?.eventEmitter ?? eventEmitter).off(EInternalEvent.NoTarget, this._handleMouseOut);
   }
 }

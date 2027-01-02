@@ -8,6 +8,8 @@ import type { AxisPoint, Shape } from '../shapes';
 import { Line, Point, ShapeText } from '../shapes';
 import type { Group } from '../shapes/Group';
 import { axis, eventEmitter } from '../singletons';
+import type { EngineContext } from './EngineContext';
+import { getActiveEngineContext } from './EngineContext';
 import { EInternalEvent } from '../enums';
 import { getDistanceToLine, getLatestPointOnLine, isBBoxIntersect } from '../shapes/math.util';
 
@@ -20,6 +22,8 @@ export interface RBushItem extends BBox {
 }
 
 export class CustomRBush extends RBush<RBushItem> {
+  private _context: EngineContext | null;
+
   private _nearestPoint: Point | null = null;
 
   private _mapping: Map<string, RBushItem> = new Map();
@@ -35,10 +39,16 @@ export class CustomRBush extends RBush<RBushItem> {
    */
   private _pendingUpdates: Set<RBushItem> = new Set();
 
-  constructor() {
+  constructor(context?: EngineContext) {
     super();
 
-    eventEmitter.on(EInternalEvent.Render, this._onRender);
+    this._context = context ?? getActiveEngineContext();
+
+    if (this._context) {
+      this._context.eventEmitter.on(EInternalEvent.Render, this._onRender);
+    } else {
+      eventEmitter.on(EInternalEvent.Render, this._onRender);
+    }
   }
 
   public insert(item: RBushItem): RBush<RBushItem> {
@@ -152,18 +162,7 @@ export class CustomRBush extends RBush<RBushItem> {
   }
 
   private _onRender = () => {
-    const { _nearestPoint } = this;
-
-    if (!axis || !axis.renderer) {
-      return;
-    }
-
-    if (_nearestPoint) {
-      // NOTE: rbush是在创建画布前就已创建的一个全局实例，需要在clear画布后再渲染
-      Promise.resolve().then(() => {
-        _nearestPoint.render(axis!.renderer!.ctx);
-      });
-    }
+    // _nearestPoint 已由 AnnotatorBase 统一在 RenderFrame.overlayCommands 中同步绘制，无需微任务二次绘制
   };
 
   /**
@@ -364,6 +363,13 @@ export class CustomRBush extends RBush<RBushItem> {
   }
 
   public destroy() {
-    eventEmitter.off(EInternalEvent.Render, this._onRender);
+    this._nearestPoint?.destroy();
+    this._nearestPoint = null;
+    this.clear();
+    if (this._context) {
+      this._context.eventEmitter.off(EInternalEvent.Render, this._onRender);
+    } else {
+      eventEmitter.off(EInternalEvent.Render, this._onRender);
+    }
   }
 }

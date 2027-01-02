@@ -57,9 +57,10 @@ export class ControllerPoint extends Point {
 
     this._disabled = disabled ?? false;
 
-    eventEmitter.on(EInternalEvent.LeftMouseDown, this._handleMouseDown);
-    eventEmitter.on(EInternalEvent.MouseMove, this._handleMouseMove);
-    eventEmitter.on(EInternalEvent.LeftMouseUp, this._handleMouseUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.on(EInternalEvent.LeftMouseDown, this._handleMouseDown);
+    emitter.on(EInternalEvent.MouseMove, this._handleMouseMove);
+    emitter.on(EInternalEvent.LeftMouseUp, this._handleMouseUp);
     this.on(EInternalEvent.ShapeOver, this._onShapeOver);
     this.on(EInternalEvent.ShapeOut, this._onShapeOut);
   }
@@ -187,8 +188,9 @@ export class ControllerPoint extends Point {
   public destroy() {
     super.destroy();
     this._onMoveHandlers = [];
-    eventEmitter.off(EInternalEvent.LeftMouseDown, this._handleMouseDown);
-    eventEmitter.off(EInternalEvent.MouseMove, this._handleMouseMove);
-    eventEmitter.off(EInternalEvent.LeftMouseUp, this._handleMouseUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.LeftMouseDown, this._handleMouseDown);
+    emitter.off(EInternalEvent.MouseMove, this._handleMouseMove);
+    emitter.off(EInternalEvent.LeftMouseUp, this._handleMouseUp);
   }
 }
