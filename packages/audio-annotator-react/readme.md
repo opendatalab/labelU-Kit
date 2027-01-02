@@ -29,7 +29,7 @@ npm install @labelu/audio-annotator-react
 
 ### 在线示例 👇🏻
 
-[![在线示例](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/opendatalab/labelU-Kit/tree/website/packages/audio-annotator-react/example)
+- [LabelU-Kit Audio Playground](https://opendatalab.github.io/labelU-Kit/#/audio)
 
 ### 首先
 
@@ -164,7 +164,7 @@ export default function App() {
 
 ## 配置
 
-查看 [API](https://github.com/opendatalab/labelU-Kit/blob/main/packages/audio-annotator-react/src/context.ts#L13)
+查看 [API](https://github.com/opendatalab/labelU-Kit/blob/release/packages/audio-annotator-react/src/context/sample.context.ts#L6)
 
 配置是针对四种标注类型而设定的，分别是：片断分割、时间戳、全局工具（文本分类、文本描述）。
 
@@ -258,7 +258,7 @@ export default function App() {
 
 ### 全局工具
 
-查看 [API](https://github.com/opendatalab/labelU-Kit/blob/main/packages/interface/src/configuration/attribute/index.ts#L62)
+查看 [API](https://github.com/opendatalab/labelU-Kit/blob/release/packages/interface/src/configuration/attribute/index.ts#L61)
 
 ```tsx
 <Annotator

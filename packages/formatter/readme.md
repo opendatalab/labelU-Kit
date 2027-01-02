@@ -1,6 +1,6 @@
 # `@labelu/formatter`
 
-A formatter set for sinan.
+A formatter utility set for LabelU.
 
 ## Usage
 
