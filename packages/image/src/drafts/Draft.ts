@@ -99,7 +99,6 @@ export class Draft<Data extends BasicImageAnnotation, Style extends Record<strin
     this.group = new Group(id, data.order, true);
 
     // 应该让草稿内的图形对象先于草稿对象监听鼠标事件
-    // TODO：模仿DOM的事件设计冒泡机制，处理重叠的图形鼠标事件
     this.on('setup', () => {
       const emitter = this._context?.eventEmitter ?? eventEmitter;
       emitter.on(EInternalEvent.LeftMouseDown, this._handleMouseDown);

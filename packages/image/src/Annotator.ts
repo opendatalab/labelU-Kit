@@ -310,7 +310,6 @@ export class Annotator extends AnnotatorBase {
       const tool = this.tools.get(toolName);
 
       if (!tool) {
-        // TODO：导向到文档
         console.warn(`Tool ${toolName} is not used!`);
 
         return;
@@ -345,7 +344,6 @@ export class Annotator extends AnnotatorBase {
       this.emit('labelChange', pickedLabel);
     });
   }
-  // TODO: 挪到Annotation里
   public set strokeWidth(value: number) {
     runWithEngineContext(this.context, () => {
       Annotation.strokeWidth = value;
@@ -378,7 +376,6 @@ export class Annotator extends AnnotatorBase {
     });
   }
 
-  // TODO: 挪到Annotation里
   public set strokeOpacity(value: number) {
     runWithEngineContext(this.context, () => {
       Annotation.strokeOpacity = value;
@@ -416,7 +413,6 @@ export class Annotator extends AnnotatorBase {
     });
   }
 
-  // TODO: 挪到Annotation里
   public set fillOpacity(value: number) {
     runWithEngineContext(this.context, () => {
       Annotation.fillOpacity = value;

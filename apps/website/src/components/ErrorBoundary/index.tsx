@@ -10,7 +10,6 @@ class ErrorBoundary extends React.Component<{ children?: React.ReactNode }, { ha
   }
 
   componentDidCatch(error: any, errorInfo: ErrorInfo) {
-    // TODO: 上报错误到sentry
     console.log(error, errorInfo);
     const isRefreshed = Boolean(sessionStorage.getItem('error::refreshed'));
 

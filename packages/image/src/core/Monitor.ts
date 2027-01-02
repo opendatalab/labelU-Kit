@@ -48,7 +48,6 @@ export class Monitor {
 
   private _options: MonitorOption;
 
-  // TODO: 清空标注时这里也要清空
   private _orderIndexedAnnotationIds: string[] = [];
 
   private _enabled: boolean = false;
