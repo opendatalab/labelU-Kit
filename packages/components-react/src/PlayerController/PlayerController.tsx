@@ -66,11 +66,63 @@ const PlayStatus = styled.div`
 
 const Duration = styled.div`
   margin: 0 1rem;
+  font-variant-numeric: tabular-nums;
+`;
+
+const ActionGroup = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: 0.5rem;
+`;
+
+const ActionButton = styled.button<{ active?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 2rem;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font-size: 12px;
+  background: ${({ active }) => (active ? '#eff6ff' : '#fff')};
+  color: ${({ active }) => (active ? '#2563eb' : '#334155')};
+  border: 1px solid ${({ active }) => (active ? '#3b82f6' : '#ddd')};
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:enabled:hover {
+    background: #f0f5ff;
+    border-color: #93c5fd;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+`;
+
+const FrameBadge = styled.span`
+  display: inline-flex;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font-size: 12px;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 `;
 
 export interface PlayerControllerProps {
   type: PlayerType;
   waveformZoom?: { level: number; onChange: (level: number) => void };
+  loop?: { active: boolean; disabled?: boolean; onToggle: () => void };
+  onSplit?: { disabled?: boolean; onClick: () => void };
+  frameStep?: { fps: number; onPrevFrame: () => void; onNextFrame: () => void };
   disabled?: boolean;
   onRateChange?: (rate: number) => void;
   onChange?: (playing: boolean) => void;
@@ -90,7 +142,20 @@ export interface PlayerControllerRef {
  * 播放器控制器
  */
 export const PlayerController = forwardRef<PlayerControllerRef, PlayerControllerProps>(function ForwardRefPlayer(
-  { type, waveformZoom, duration = 0, onPlaying, getCurrentTime, onRateChange, onChange, disabled, rate = 1 },
+  {
+    type,
+    waveformZoom,
+    loop,
+    onSplit,
+    frameStep,
+    duration = 0,
+    onPlaying,
+    getCurrentTime,
+    onRateChange,
+    onChange,
+    disabled,
+    rate = 1,
+  },
   ref,
 ) {
   const { t } = useTranslation('translation');
@@ -222,6 +287,10 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
     [duration],
   );
 
+  const zoomOutLabel = type === 'video' ? t('zoomOutTimeline') : t('zoomOutWaveform');
+  const zoomInLabel = type === 'video' ? t('zoomInTimeline') : t('zoomInWaveform');
+  const currentFrameNumber = frameStep ? Math.max(0, Math.round(currentTime * frameStep.fps)) : 0;
+
   return (
     <ControllerWrapper>
       <PlayStatus onClick={disabled ? undefined : handlePlayStatusChange}>
@@ -231,21 +300,117 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
         {secondsToMinute(currentTime)} / -{secondsToMinute(remainingTime)}
       </Duration>
       <SpeedController disabled={disabled} playerType={type} onChange={onRateChange} rate={rate} />
+      {frameStep && (
+        <ActionGroup>
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('prevFrame')} <Kbd dark>,</Kbd>
+              </ZoomTooltipContent>
+            }
+          >
+            <ZoomButtonWrap>
+              <ActionButton
+                type="button"
+                aria-label={String(t('prevFrame'))}
+                disabled={disabled || !duration}
+                onClick={frameStep.onPrevFrame}
+              >
+                ‹
+              </ActionButton>
+            </ZoomButtonWrap>
+          </Tooltip>
+          <FrameBadge>
+            {t('frame')} #{currentFrameNumber}
+          </FrameBadge>
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('nextFrame')} <Kbd dark>.</Kbd>
+              </ZoomTooltipContent>
+            }
+          >
+            <ZoomButtonWrap>
+              <ActionButton
+                type="button"
+                aria-label={String(t('nextFrame'))}
+                disabled={disabled || !duration}
+                onClick={frameStep.onNextFrame}
+              >
+                ›
+              </ActionButton>
+            </ZoomButtonWrap>
+          </Tooltip>
+        </ActionGroup>
+      )}
+      {(loop || onSplit) && (
+        <ActionGroup>
+          {loop && (
+            <Tooltip
+              placement="top"
+              overlay={
+                <ZoomTooltipContent>
+                  {t('loopSegment')} <Kbd dark>L</Kbd>
+                </ZoomTooltipContent>
+              }
+            >
+              <ZoomButtonWrap>
+                <ActionButton
+                  type="button"
+                  active={loop.active}
+                  aria-pressed={loop.active}
+                  aria-label={String(t('loopSegment'))}
+                  disabled={disabled || loop.disabled}
+                  onClick={loop.onToggle}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M17 2l4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M3 11V9a4 4 0 0 1 4-4h14" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M7 22l-4-4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M21 13v2a4 4 0 0 1-4 4H3" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </ActionButton>
+              </ZoomButtonWrap>
+            </Tooltip>
+          )}
+          {onSplit && (
+            <Tooltip placement="top" overlay={<ZoomTooltipContent>{t('splitSegment')}</ZoomTooltipContent>}>
+              <ZoomButtonWrap>
+                <ActionButton
+                  type="button"
+                  aria-label={String(t('splitSegment'))}
+                  disabled={disabled || onSplit.disabled}
+                  onClick={onSplit.onClick}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="6" cy="6" r="3" />
+                    <circle cx="6" cy="18" r="3" />
+                    <line x1="20" y1="4" x2="8.12" y2="15.88" strokeLinecap="round" />
+                    <line x1="14.47" y1="14.48" x2="20" y2="20" strokeLinecap="round" />
+                    <line x1="8.12" y1="8.12" x2="12" y2="12" strokeLinecap="round" />
+                  </svg>
+                </ActionButton>
+              </ZoomButtonWrap>
+            </Tooltip>
+          )}
+        </ActionGroup>
+      )}
       {waveformZoom && (
         <Zoom>
           <Tooltip
             placement="top"
             overlay={
               <ZoomTooltipContent>
-                {t('zoomOutWaveform')} <Kbd dark>-</Kbd> {t('or')} <Kbd dark>{MOD_KEY}</Kbd> +{' '}
-                <Kbd dark>{t('mouseWheel')}</Kbd>
+                {zoomOutLabel} <Kbd dark>-</Kbd> {t('or')} <Kbd dark>{MOD_KEY}</Kbd> + <Kbd dark>{t('mouseWheel')}</Kbd>
               </ZoomTooltipContent>
             }
           >
             <ZoomButtonWrap>
               <button
                 type="button"
-                aria-label={String(t('zoomOutWaveform'))}
+                aria-label={String(zoomOutLabel)}
                 disabled={disabled || waveformZoom.level <= MIN_WAVEFORM_ZOOM}
                 onClick={() => waveformZoom.onChange(Math.max(MIN_WAVEFORM_ZOOM, waveformZoom.level / 2))}
               >
@@ -276,15 +441,14 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
             placement="top"
             overlay={
               <ZoomTooltipContent>
-                {t('zoomInWaveform')} <Kbd dark>+</Kbd> {t('or')} <Kbd dark>{MOD_KEY}</Kbd> +{' '}
-                <Kbd dark>{t('mouseWheel')}</Kbd>
+                {zoomInLabel} <Kbd dark>+</Kbd> {t('or')} <Kbd dark>{MOD_KEY}</Kbd> + <Kbd dark>{t('mouseWheel')}</Kbd>
               </ZoomTooltipContent>
             }
           >
             <ZoomButtonWrap>
               <button
                 type="button"
-                aria-label={String(t('zoomInWaveform'))}
+                aria-label={String(zoomInLabel)}
                 disabled={disabled || !duration || waveformZoom.level >= MAX_WAVEFORM_ZOOM}
                 onClick={() => waveformZoom.onChange(Math.min(MAX_WAVEFORM_ZOOM, waveformZoom.level * 2))}
               >

@@ -1,11 +1,12 @@
 import Color from 'color';
 
-import type { AnnotationData, ToolName } from './interface';
+import uid from './utils/uid';
+import type { AnnotationData, AnnotationToolData, ToolName } from './interface';
 import { EInternalEvent } from './enums';
 import { axis } from './singletons/axis';
 import { eventEmitter, rbush } from './singletons';
 import { Annotation, AnnotationMapping } from './annotations';
-import type { Cursor } from './shapes';
+import type { AxisPoint, Cursor } from './shapes';
 import { Line, ShapeText } from './shapes';
 import { AnnotatorBase } from './AnnotatorBase';
 import type { AnnotatorOptions } from './core/AnnotatorConfig';
@@ -104,8 +105,132 @@ export class Annotator extends AnnotatorBase {
       throw new Error('axis is not initialized');
     }
 
-    axis.restScale(1 / axis!.initialBackgroundScale);
+    axis.resetScale();
     axis.center();
+  }
+
+  /**
+   * 放大画布
+   */
+  public zoomIn(factor?: number) {
+    if (!axis) {
+      return;
+    }
+
+    axis.zoomIn(factor);
+  }
+
+  /**
+   * 缩小画布
+   */
+  public zoomOut(factor?: number) {
+    if (!axis) {
+      return;
+    }
+
+    axis.zoomOut(factor);
+  }
+
+  /**
+   * 设置画布缩放倍数（相对容器自适应）
+   */
+  public setScale(scale: number) {
+    if (!axis) {
+      return;
+    }
+
+    axis.setScale(scale);
+  }
+
+  /**
+   * 获取当前画布缩放倍数（相对自适应比例）
+   */
+  public getScale(): number {
+    return axis?.scale ?? 1;
+  }
+
+  /**
+   * 获取当前相对原图像素的显示缩放比例（1.0 = 100% 原图比例）
+   */
+  public getDisplayScale(): number {
+    if (!axis) {
+      return 1;
+    }
+
+    return axis.scale * (axis.initialBackgroundScale || 1);
+  }
+
+  /**
+   * 将画布 DOM 像素坐标转换为原图像素坐标
+   */
+  public canvasToImagePoint(point: AxisPoint): AxisPoint {
+    if (!axis) {
+      return point;
+    }
+
+    return axis.convertCanvasCoordinate(axis.getOriginalCoord(point));
+  }
+
+  /**
+   * 将原图像素坐标转换为画布 DOM 像素坐标
+   */
+  public imageToCanvasPoint(point: AxisPoint): AxisPoint {
+    if (!axis) {
+      return point;
+    }
+
+    return axis.getScaledCoord(axis.convertSourceCoordinate(point));
+  }
+
+  /**
+   * 获取当前背景图像元信息
+   */
+  public getImageMeta(): { width: number; height: number; rotate: number } {
+    const image = this.backgroundRenderer?.image;
+    return {
+      width: image?.naturalWidth || image?.width || 0,
+      height: image?.naturalHeight || image?.height || 0,
+      rotate: this.backgroundRenderer?.rotateDegree || 0,
+    };
+  }
+
+  /**
+   * 增量追加标注（保留现有标注与已编辑 draft，不整表覆盖）
+   */
+  public addAnnotations<T extends ToolName>(
+    toolName: T,
+    items: AnnotationToolData<T>,
+    options?: { silent?: boolean },
+  ): AnnotationToolData<T> {
+    if (!Array.isArray(items) || items.length === 0) {
+      return [] as unknown as AnnotationToolData<T>;
+    }
+
+    const tool = this.tools.get(toolName);
+    if (tool) {
+      tool.syncDataFromDrawing();
+    }
+
+    const normalized = items.map((item: any) => ({
+      ...item,
+      id: item.id || uid(),
+      order: typeof item.order === 'number' ? item.order : this.monitor?.getNextOrder() ?? 1,
+    })) as AnnotationToolData<T>;
+
+    this.loadData(toolName, normalized);
+
+    if (!options?.silent) {
+      this.emit('change');
+    }
+
+    return normalized;
+  }
+
+  /**
+   * 撤销当前正在绘制草稿中的上一个顶点（Polygon / Line）
+   */
+  public undoSketchVertex(): boolean {
+    return this.activeTool?.undoLastVertex() ?? false;
   }
 
   /**
@@ -127,7 +252,7 @@ export class Annotator extends AnnotatorBase {
       throw new Error('axis is not initialized');
     }
 
-    axis.restScale(1);
+    axis.setScale(1);
     axis.center();
   }
 

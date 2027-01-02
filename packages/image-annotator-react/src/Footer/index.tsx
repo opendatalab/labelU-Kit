@@ -2,7 +2,8 @@ import styled from 'styled-components';
 import { Tooltip } from '@labelu/components-react';
 import { useTranslation } from '@labelu/i18n';
 import { useHotkeys } from 'react-hotkeys-hook';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { EInternalEvent } from '@labelu/image';
 
 import { tooltipStyle } from '@/Toolbar';
 import Slider from '@/Toolbar/Slider';
@@ -82,6 +83,39 @@ const ColorPicker = styled.input`
   height: 24px;
 `;
 
+const ZoomControlGroup = styled.div`
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+  height: 24px;
+`;
+
+const ZoomBtn = styled.button`
+  border: 0;
+  background: #fff;
+  color: #334155;
+  min-width: 24px;
+  height: 100%;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  &:hover {
+    background: #f1f5f9;
+    color: var(--color-primary);
+  }
+
+  & + & {
+    border-left: 1px solid #e2e8f0;
+  }
+`;
+
 function Content() {
   const { engine } = useTool();
   // @ts-ignore
@@ -123,6 +157,29 @@ export default function Footer() {
   const { disabled } = useAnnotationCtx();
   // @ts-ignore
   const { t } = useTranslation();
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+
+  const syncZoomPercent = useCallback(() => {
+    if (!engine) {
+      return;
+    }
+    setZoomPercent(Math.max(1, Math.round(engine.getDisplayScale() * 100)));
+  }, [engine]);
+
+  useEffect(() => {
+    if (!engine) {
+      return;
+    }
+
+    syncZoomPercent();
+    engine.on(EInternalEvent.Zoom, syncZoomPercent);
+    engine.on('backgroundImageLoaded', syncZoomPercent);
+
+    return () => {
+      engine.off(EInternalEvent.Zoom, syncZoomPercent);
+      engine.off('backgroundImageLoaded', syncZoomPercent);
+    };
+  }, [engine, syncZoomPercent]);
 
   const handleRotate = useCallback(() => {
     if (disabled || !engine) {
@@ -168,6 +225,42 @@ export default function Footer() {
         </Tooltip>
       </Left>
       <Right>
+        <ZoomControlGroup>
+          <Tooltip overlay={<span>{t('zoomOut')}</span>} placement="top">
+            <ZoomBtn
+              type="button"
+              aria-label={String(t('zoomOut'))}
+              onClick={() => {
+                engine?.zoomOut();
+              }}
+            >
+              −
+            </ZoomBtn>
+          </Tooltip>
+          <Tooltip overlay={<span>{t('rawScale')}</span>} placement="top">
+            <ZoomBtn
+              type="button"
+              aria-label={String(t('rawScale'))}
+              onClick={() => {
+                engine?.resetScale();
+              }}
+              style={{ minWidth: '46px' }}
+            >
+              {zoomPercent}%
+            </ZoomBtn>
+          </Tooltip>
+          <Tooltip overlay={<span>{t('zoomIn')}</span>} placement="top">
+            <ZoomBtn
+              type="button"
+              aria-label={String(t('zoomIn'))}
+              onClick={() => {
+                engine?.zoomIn();
+              }}
+            >
+              +
+            </ZoomBtn>
+          </Tooltip>
+        </ZoomControlGroup>
         <BarItem
           onClick={() => {
             engine?.fit();

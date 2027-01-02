@@ -482,32 +482,55 @@ export class Axis {
     return this._scale;
   }
 
-  public restScale(value: number) {
-    if (typeof value !== 'number') {
+  public setScale(value: number) {
+    if (typeof value !== 'number' || Number.isNaN(value) || value <= 0) {
       console.error('Invalid scale');
 
       return;
     }
 
     const { renderer, _scale } = this;
-    const canvas = renderer!.canvas;
-    const domWidth = canvas.width / renderer!.ratio;
-    const domHeight = canvas.height / renderer!.ratio;
+    if (!renderer) {
+      return;
+    }
 
-    this._scale = value;
+    const clampedValue = Math.min(Axis.MAX_SCALE, Math.max(Axis.MIN_SCALE, value));
+    const canvas = renderer.canvas;
+    const domWidth = canvas.width / renderer.ratio;
+    const domHeight = canvas.height / renderer.ratio;
+
+    this._scale = clampedValue;
     // 设置画布偏移量，使得缩放中心点不变
     this._scaleCenter = {
       x: domWidth / 2,
       y: domHeight / 2,
     };
-    const newX = this._scaleCenter.x - (this._scaleCenter.x - this._x) * (value / _scale);
-    const newY = this._scaleCenter.y - (this._scaleCenter.y - this._y) * (value / _scale);
+    const newX = this._scaleCenter.x - (this._scaleCenter.x - this._x) * (clampedValue / _scale);
+    const newY = this._scaleCenter.y - (this._scaleCenter.y - this._y) * (clampedValue / _scale);
     this._x = newX;
     this._y = newY;
 
     eventEmitter.emit(EInternalEvent.Zoom);
     eventEmitter.emit(EInternalEvent.AxisChange);
     this.rerender();
+  }
+
+  public resetScale(value?: number) {
+    const targetScale = typeof value === 'number' ? value : 1 / (this._initialBackgroundScale || 1);
+    this.setScale(targetScale);
+  }
+
+  /** @deprecated Use `setScale` or `resetScale` instead (kept for backward compatibility). */
+  public restScale(value: number) {
+    this.setScale(value);
+  }
+
+  public zoomIn(factor = SCALE_FACTOR) {
+    this.setScale(this._scale * factor);
+  }
+
+  public zoomOut(factor = SCALE_FACTOR) {
+    this.setScale(this._scale / factor);
   }
 
   /**

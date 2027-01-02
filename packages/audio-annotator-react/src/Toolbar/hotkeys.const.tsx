@@ -9,31 +9,67 @@ export function getMediaHotkeys(
   t: (key: string) => string = (key) => i18n.t(key),
   mediaType: 'audio' | 'video' = 'audio',
 ) {
-  const waveformZoomHotkeys =
-    mediaType === 'audio'
-      ? [
-          {
-            name: t('zoomInWaveform'),
-            content: (
-              <>
-                <Kbd>+</Kbd> {t('or')} {os === 'MacOS' ? <Kbd>⌘</Kbd> : <Kbd>Ctrl</Kbd>} + <Kbd>{t('mouseWheel')}</Kbd>
-              </>
-            ),
-          },
-          {
-            name: t('zoomOutWaveform'),
-            content: (
-              <>
-                <Kbd>-</Kbd> {t('or')} {os === 'MacOS' ? <Kbd>⌘</Kbd> : <Kbd>Ctrl</Kbd>} + <Kbd>{t('mouseWheel')}</Kbd>
-              </>
-            ),
-          },
-          {
-            name: t('fitContainer'),
-            content: <Kbd>0</Kbd>,
-          },
-        ]
-      : [];
+  const isVideo = mediaType === 'video';
+  const zoomHotkeys = [
+    {
+      name: isVideo ? t('zoomInTimeline') : t('zoomInWaveform'),
+      content: (
+        <>
+          <Kbd>+</Kbd> {t('or')} {os === 'MacOS' ? <Kbd>⌘</Kbd> : <Kbd>Ctrl</Kbd>} + <Kbd>{t('mouseWheel')}</Kbd>
+        </>
+      ),
+    },
+    {
+      name: isVideo ? t('zoomOutTimeline') : t('zoomOutWaveform'),
+      content: (
+        <>
+          <Kbd>-</Kbd> {t('or')} {os === 'MacOS' ? <Kbd>⌘</Kbd> : <Kbd>Ctrl</Kbd>} + <Kbd>{t('mouseWheel')}</Kbd>
+        </>
+      ),
+    },
+    {
+      name: t('fitContainer'),
+      content: <Kbd>0</Kbd>,
+    },
+  ];
+
+  const precisionStepHotkeys = isVideo
+    ? [
+        {
+          name: t('nextFrame'),
+          content: (
+            <>
+              <Kbd>.</Kbd> {t('or')} <Kbd>Shift</Kbd> + <Kbd>→</Kbd>
+            </>
+          ),
+        },
+        {
+          name: t('prevFrame'),
+          content: (
+            <>
+              <Kbd>,</Kbd> {t('or')} <Kbd>Shift</Kbd> + <Kbd>←</Kbd>
+            </>
+          ),
+        },
+      ]
+    : [
+        {
+          name: t('fineForward'),
+          content: (
+            <>
+              <Kbd>Shift</Kbd> + <Kbd>→</Kbd>
+            </>
+          ),
+        },
+        {
+          name: t('fineBackward'),
+          content: (
+            <>
+              <Kbd>Shift</Kbd> + <Kbd>←</Kbd>
+            </>
+          ),
+        },
+      ];
 
   return [
     {
@@ -160,7 +196,12 @@ export function getMediaHotkeys(
           name: t('backward'),
           content: <Kbd>←</Kbd>,
         },
-        ...waveformZoomHotkeys,
+        ...precisionStepHotkeys,
+        {
+          name: t('loopSegment'),
+          content: <Kbd>L</Kbd>,
+        },
+        ...zoomHotkeys,
         {
           name: t('selectLabel'),
           content: <MouseRightClick />,

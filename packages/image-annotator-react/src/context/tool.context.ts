@@ -39,6 +39,12 @@ export interface ToolContextType {
   attributeModalOpen?: boolean;
 
   setAttributeModalOpen: (open: boolean) => void;
+
+  smartSelectEnabled?: boolean;
+
+  smartSelectActive?: boolean;
+
+  onToggleSmartSelect?: () => void;
 }
 
 export const ToolContext = createContext<ToolContextType>({} as ToolContextType);

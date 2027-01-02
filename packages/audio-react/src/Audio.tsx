@@ -101,6 +101,8 @@ export interface AudioAnnotatorProps {
    */
   onAnnotateEnd?: (annotation: AudioAnnotationInUI, e?: MouseEvent) => void;
 
+  onSplitSegment?: (annotation: AudioAnnotationInUI, splitTime: number) => void;
+
   requestEdit?: MediaAnnotatorProps['requestEdit'];
 }
 
@@ -123,6 +125,7 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
     editingLabel,
     onAdd,
     onAnnotateEnd,
+    onSplitSegment,
     disabled,
     onAnnotationSelect,
     toolConfig,
@@ -142,6 +145,7 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
   const controllerRef = useRef<PlayerControllerRef>(null);
   const [playingAnnotationIds, setPlayingAnnotationIds] = useState<string[]>([]);
   const [selectedAnnotation, setSelectedAnnotation] = useState<AudioAnnotationInUI | undefined>();
+  const [looping, setLooping] = useState(false);
   const [rate, setRate] = useState(Number(cachedRate));
   const attributeConfigMapping = useMemo(() => {
     const mapping: Record<AudioSegmentName | AudioFrameName, Record<string, Attribute>> = {
@@ -227,16 +231,32 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
 
   const handleOnPlaying = useCallback(
     (time: number) => {
+      if (looping && selectedAnnotation?.type === 'segment' && playerRef.current) {
+        if (time >= selectedAnnotation.end || time < selectedAnnotation.start - 0.05) {
+          playerRef.current.setTime(selectedAnnotation.start);
+          annotatorRef.current?.playing(selectedAnnotation.start);
+          setCurrentAnnotationIds(selectedAnnotation.start);
+          return;
+        }
+      }
+
       annotatorRef.current?.playing(time);
       setCurrentAnnotationIds(time);
     },
-    [setCurrentAnnotationIds],
+    [looping, selectedAnnotation, setCurrentAnnotationIds],
   );
 
   useLayoutEffect(() => {
     setZoom(1);
     setDuration(0);
+    setLooping(false);
   }, [src]);
+
+  useEffect(() => {
+    if (!selectedAnnotation || selectedAnnotation.type !== 'segment') {
+      setLooping(false);
+    }
+  }, [selectedAnnotation]);
 
   const scrollTimelineToTime = useCallback(
     (time: number) => {
@@ -486,39 +506,118 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
   }, [duration, setCurrentAnnotationIds]);
 
   // ================== 快捷键 ==================
+  const seekBy = useCallback(
+    (deltaSeconds: number) => {
+      if (!playerRef.current) {
+        return;
+      }
+
+      const maxDuration = duration || playerRef.current.getDuration() || 0;
+      const nextTime = Math.max(0, Math.min(maxDuration, playerRef.current.getCurrentTime() + deltaSeconds));
+      playerRef.current.setTime(nextTime);
+      controllerRef.current?.updateTime(nextTime);
+      annotatorRef.current?.updateTime(nextTime);
+      scrollTimelineToTime(nextTime);
+    },
+    [duration, scrollTimelineToTime],
+  );
+
   // 快进10s
   useHotkeys(
     'ArrowRight',
-    () => {
-      if (playerRef.current) {
-        const nextTime = Math.min(duration || Infinity, playerRef.current.getCurrentTime() + 10);
-        playerRef.current.setTime(nextTime);
-        scrollTimelineToTime(nextTime);
+    (e) => {
+      if (e.shiftKey) {
+        return;
       }
+      seekBy(10);
     },
     {
       enabled: !disabled,
       preventDefault: true,
     },
-    [duration, scrollTimelineToTime],
+    [seekBy],
   );
 
   // 后退10s
   useHotkeys(
     'ArrowLeft',
-    () => {
-      if (playerRef.current) {
-        const nextTime = Math.max(0, playerRef.current.getCurrentTime() - 10);
-        playerRef.current.setTime(nextTime);
-        scrollTimelineToTime(nextTime);
+    (e) => {
+      if (e.shiftKey) {
+        return;
       }
+      seekBy(-10);
     },
     {
       enabled: !disabled,
       preventDefault: true,
     },
-    [scrollTimelineToTime],
+    [seekBy],
   );
+
+  // 微调前进 0.5s
+  useHotkeys(
+    'shift+ArrowRight',
+    () => {
+      seekBy(0.5);
+    },
+    {
+      enabled: !disabled,
+      preventDefault: true,
+    },
+    [seekBy],
+  );
+
+  // 微调后退 0.5s
+  useHotkeys(
+    'shift+ArrowLeft',
+    () => {
+      seekBy(-0.5);
+    },
+    {
+      enabled: !disabled,
+      preventDefault: true,
+    },
+    [seekBy],
+  );
+
+  const handleToggleLoop = useCallback(() => {
+    if (!selectedAnnotation || selectedAnnotation.type !== 'segment') {
+      return;
+    }
+
+    setLooping((prev) => {
+      const next = !prev;
+      if (next && playerRef.current) {
+        const now = playerRef.current.getCurrentTime();
+        if (now < selectedAnnotation.start || now >= selectedAnnotation.end) {
+          playerRef.current.setTime(selectedAnnotation.start);
+        }
+      }
+      return next;
+    });
+  }, [selectedAnnotation]);
+
+  // 循环播放选中片段
+  useHotkeys(
+    'l',
+    handleToggleLoop,
+    {
+      enabled: !disabled && selectedAnnotation?.type === 'segment',
+      preventDefault: true,
+    },
+    [handleToggleLoop, disabled, selectedAnnotation],
+  );
+
+  const handleSplitSegment = useCallback(() => {
+    if (!onSplitSegment || !selectedAnnotation || selectedAnnotation.type !== 'segment') {
+      return;
+    }
+
+    const splitTime = getCurrentTime();
+    if (splitTime > selectedAnnotation.start + 0.02 && splitTime < selectedAnnotation.end - 0.02) {
+      onSplitSegment(selectedAnnotation, splitTime);
+    }
+  }, [getCurrentTime, onSplitSegment, selectedAnnotation]);
 
   const contextValue = useMemo(() => {
     return {
@@ -568,6 +667,7 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
             <AudioPlayer ref={playerRef} src={src} height={playerHeight} onload={onMediaLoad} />
             <MediaAnnotator
               duration={duration}
+              zoom={zoom}
               getCurrentTime={getCurrentTime}
               updateCurrentTime={setCurrentTime}
               annotations={annotations}
@@ -584,6 +684,19 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
           duration={duration}
           type="audio"
           waveformZoom={{ level: zoom, onChange: setZoom }}
+          loop={{
+            active: looping,
+            disabled: selectedAnnotation?.type !== 'segment',
+            onToggle: handleToggleLoop,
+          }}
+          onSplit={
+            onSplitSegment
+              ? {
+                  disabled: selectedAnnotation?.type !== 'segment',
+                  onClick: handleSplitSegment,
+                }
+              : undefined
+          }
           rate={rate}
           onChange={onPlayClick}
           onPlaying={handleOnPlaying}

@@ -9,7 +9,7 @@ import React, {
   useState,
 } from 'react';
 import styled from 'styled-components';
-import type { PlayerControllerRef } from '@labelu/components-react';
+import type { PlayerControllerProps, PlayerControllerRef } from '@labelu/components-react';
 import { PlayerController, VIDEO_PLAYBACK_RATE_SPEED } from '@labelu/components-react';
 import { i18n } from '@labelu/i18n';
 
@@ -115,6 +115,11 @@ interface IProps {
   children?: React.ReactNode;
   onPlaying?: (time: number) => void;
   onStatusChange?: (isPlaying: boolean) => void;
+  waveformZoom?: PlayerControllerProps['waveformZoom'];
+  loop?: PlayerControllerProps['loop'];
+  onSplit?: PlayerControllerProps['onSplit'];
+  frameStep?: PlayerControllerProps['frameStep'];
+  disabled?: boolean;
   wrapperRef: React.ForwardedRef<HTMLDivElement | null>;
 }
 
@@ -135,6 +140,11 @@ export const VideoPlayer = memo(
         onMetaDataLoad,
         onPlaying,
         onStatusChange,
+        waveformZoom,
+        loop,
+        onSplit,
+        frameStep,
+        disabled,
         wrapperRef: propsWrapperRef,
       },
       ref,
@@ -194,15 +204,26 @@ export const VideoPlayer = memo(
           controllerRef.current?.play();
         };
 
+        const onTimeSync = () => {
+          const time = playerRef.current?.currentTime();
+          if (typeof time === 'number' && !Number.isNaN(time)) {
+            controllerRef.current?.updateTime(time);
+          }
+        };
+
         const onError = () => {
           console.log(playerRef.current?.error());
         };
 
         playerRef.current.off('pause', onPause);
         playerRef.current.off('play', onPlay);
+        playerRef.current.off('seeked', onTimeSync);
+        playerRef.current.off('timeupdate', onTimeSync);
         playerRef.current.off('error', onError);
         playerRef.current.on('pause', onPause);
         playerRef.current.on('play', onPlay);
+        playerRef.current.on('seeked', onTimeSync);
+        playerRef.current.on('timeupdate', onTimeSync);
         playerRef.current.on('error', onError);
 
         /**
@@ -349,6 +370,11 @@ export const VideoPlayer = memo(
                 duration={duration}
                 ref={controllerRef}
                 type="video"
+                disabled={disabled}
+                waveformZoom={waveformZoom}
+                loop={loop}
+                onSplit={onSplit}
+                frameStep={frameStep}
                 rate={rate}
                 onRateChange={handleRateChange}
                 getCurrentTime={getCurrentTime}

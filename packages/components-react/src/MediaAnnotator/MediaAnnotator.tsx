@@ -15,6 +15,7 @@ export interface MediaAnnotatorProps {
   type?: MediaAnnotationType;
   onEnd?: (annotation: MediaAnnotationData, e?: MouseEvent) => void;
   duration: number;
+  zoom?: number;
   label?: string;
   updateCurrentTime: (time: number) => void;
   getCurrentTime: () => number;
@@ -37,7 +38,18 @@ export interface MediaAnnotatorRef {
 }
 
 export const MediaAnnotator = forwardRef<MediaAnnotatorRef, MediaAnnotatorProps>(function ForwardRefAnnotator(
-  { disabled, type, duration, onEnd, label = '', updateCurrentTime, getCurrentTime, requestEdit, ...rest },
+  {
+    disabled,
+    type,
+    duration,
+    zoom = 1,
+    onEnd,
+    label = '',
+    updateCurrentTime,
+    getCurrentTime: _getCurrentTime,
+    requestEdit,
+    ...rest
+  },
   ref,
 ) {
   const [expanded, setExpanded] = useState<boolean>(false);
@@ -156,15 +168,17 @@ export const MediaAnnotator = forwardRef<MediaAnnotatorRef, MediaAnnotatorProps>
       return;
     }
 
-    // 一次拖动结束，如果是标记片断，且拖动距离大于0.2s，则认为是结束标注
+    // 一次拖动结束，如果是标记片断，且拖动距离大于按缩放比自适应的阈值，则认为是结束标注
+    const dragThreshold = Math.max(0.02, Math.min(0.2, 0.2 / Math.max(zoom, 1)));
+    const clampedEnd = Math.min(duration, Math.max(0, (offsetX / rect.width) * duration));
     if (
       editingSegmentAnnotationRef.current &&
-      (offsetX * duration) / rect.width - editingSegmentAnnotationRef.current.start! > 0.2
+      clampedEnd - editingSegmentAnnotationRef.current.start! > dragThreshold
     ) {
       onEnd?.(
         {
           ...editingSegmentAnnotationRef.current,
-          end: offsetX > rect.width ? duration : getCurrentTime(),
+          end: offsetX > rect.width ? duration : clampedEnd,
         },
         e,
       );

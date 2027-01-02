@@ -1,5 +1,5 @@
 import { CodeOutlined, SettingOutlined } from '@ant-design/icons';
-import type { AnnotatorRef, ImageAnnotatorProps } from '@labelu/image-annotator-react';
+import type { AnnotatorRef, ImageAnnotatorProps, InteractivePromptHandler } from '@labelu/image-annotator-react';
 import { Annotator as ImageAnnotator } from '@labelu/image-annotator-react';
 import type { Annotator, ToolName } from '@labelu/image';
 import { TOOL_NAMES } from '@labelu/image';
@@ -214,6 +214,102 @@ function orderImageAnnotationsForLoad(raw: Record<string, any>) {
   return ordered;
 }
 
+/**
+ * Lightweight client-side mock SAM / interactive prompt handler for the static Playground preview.
+ * Generates an organic polygon (or rect when polygon tool is disabled) from positive/negative clicks or box drags.
+ */
+function buildMockInteractiveCandidates(
+  req: Parameters<InteractivePromptHandler>[0],
+  preferRect: boolean,
+): ReturnType<InteractivePromptHandler> {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      const { points, box, imageMeta, activeLabel } = req;
+      const imgW = imageMeta.width || 1280;
+      const imgH = imageMeta.height || 800;
+      const clampX = (x: number) => Math.max(2, Math.min(imgW - 2, x));
+      const clampY = (y: number) => Math.max(2, Math.min(imgH - 2, y));
+
+      const positives = points.filter((p) => p.label === 1);
+      const negatives = points.filter((p) => p.label === 0);
+
+      let cx = imgW / 2;
+      let cy = imgH / 2;
+      let rx = Math.max(40, imgW * 0.06);
+      let ry = Math.max(40, imgH * 0.06);
+
+      if (box) {
+        cx = (box.x1 + box.x2) / 2;
+        cy = (box.y1 + box.y2) / 2;
+        rx = Math.max(16, Math.abs(box.x2 - box.x1) * 0.46);
+        ry = Math.max(16, Math.abs(box.y2 - box.y1) * 0.46);
+      } else if (positives.length > 0) {
+        cx = positives.reduce((acc, p) => acc + p.x, 0) / positives.length;
+        cy = positives.reduce((acc, p) => acc + p.y, 0) / positives.length;
+        if (positives.length > 1) {
+          const maxDx = Math.max(...positives.map((p) => Math.abs(p.x - cx)));
+          const maxDy = Math.max(...positives.map((p) => Math.abs(p.y - cy)));
+          rx = Math.max(rx, maxDx + 32);
+          ry = Math.max(ry, maxDy + 32);
+        }
+      }
+
+      if (preferRect) {
+        const x1 = clampX(cx - rx);
+        const y1 = clampY(cy - ry);
+        const x2 = clampX(cx + rx);
+        const y2 = clampY(cy + ry);
+        resolve([
+          {
+            tool: 'rect',
+            label: activeLabel?.value,
+            score: box ? 0.95 : Math.min(0.97, 0.88 + positives.length * 0.02),
+            x: x1,
+            y: y1,
+            width: Math.max(8, x2 - x1),
+            height: Math.max(8, y2 - y1),
+          },
+        ]);
+        return;
+      }
+
+      const vertexCount = 16;
+      const contour: { x: number; y: number }[] = [];
+      for (let i = 0; i < vertexCount; i++) {
+        const angle = (i / vertexCount) * Math.PI * 2;
+        const wobble = 1 + 0.06 * Math.sin(angle * 3 + 0.7);
+        let vx = cx + Math.cos(angle) * rx * wobble;
+        let vy = cy + Math.sin(angle) * ry * wobble;
+
+        // Pull contour cleanly away from any negative points
+        for (const neg of negatives) {
+          const dist = Math.hypot(vx - neg.x, vy - neg.y);
+          const minClear = 26;
+          if (dist < minClear) {
+            const pull = (minClear - dist) / minClear;
+            vx = vx + (cx - vx) * pull * 0.55;
+            vy = vy + (cy - vy) * pull * 0.55;
+          }
+        }
+
+        contour.push({
+          x: Math.round(clampX(vx) * 10) / 10,
+          y: Math.round(clampY(vy) * 10) / 10,
+        });
+      }
+
+      resolve([
+        {
+          tool: 'polygon',
+          label: activeLabel?.value,
+          score: box ? 0.95 : Math.min(0.97, 0.89 + positives.length * 0.02),
+          points: contour,
+        },
+      ]);
+    }, 160);
+  });
+}
+
 export default function ImagePage() {
   const annotatorRef = useRef<AnnotatorRef>(null);
   const objectUrlsRef = useRef<string[]>([]);
@@ -400,6 +496,14 @@ export default function ImagePage() {
     engine.on('labelChange', updateSampleData);
   }, []);
 
+  const handleInteractivePrompt = useCallback<InteractivePromptHandler>(
+    (req) => {
+      const preferRect = !effectiveConfig?.polygon && Boolean(effectiveConfig?.rect);
+      return buildMockInteractiveCandidates(req, preferRect);
+    },
+    [effectiveConfig?.polygon, effectiveConfig?.rect],
+  );
+
   const showResult = useCallback(() => {
     const imageAnnotations = annotatorRef.current?.getAnnotations();
     setResult(() => ({
@@ -450,6 +554,7 @@ export default function ImagePage() {
         config={effectiveConfig}
         preAnnotations={activePreAnnotations}
         preAnnotationLabels={activePreAnnotationLabels}
+        onInteractivePrompt={handleInteractivePrompt}
         onLoad={onLoad}
         onError={onError}
       />
