@@ -6,6 +6,7 @@ import { useMemo } from 'react';
 
 import RouterContainer from '@/components/RouterContainer';
 import StaticAnt from '@/components/StaticAnt';
+import '@/locales';
 
 import themeToken from './styles/theme.json';
 import routes from './routes';
