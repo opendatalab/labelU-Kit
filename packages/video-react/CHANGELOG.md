@@ -1,5 +1,17 @@
 # @labelu/video-react
 
+## 1.8.0
+
+### Minor Changes
+
+- f44e810: Choose a seek interval from 0.1 to 30 seconds in audio and video annotation. The left and right arrow keys follow the selected interval, with 10 seconds as the default.
+
+### Patch Changes
+
+- Updated dependencies [f44e810]
+  - @labelu/components-react@1.11.0
+  - @labelu/i18n@1.3.1
+
 ## 1.7.0
 
 ### Minor Changes
