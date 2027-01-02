@@ -263,6 +263,7 @@
   "next": "Next",
   "increaseRate": "Increase rate",
   "decreaseRate": "Decrease rate",
+  "seekInterval": "Seek interval",
   "forward": "Forward",
   "backward": "Backward",
   "selectThenPress": "Select then press",

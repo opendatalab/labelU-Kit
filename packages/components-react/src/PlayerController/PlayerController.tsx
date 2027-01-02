@@ -119,6 +119,7 @@ const FrameBadge = styled.span`
 
 export interface PlayerControllerProps {
   type: PlayerType;
+  seek?: { by: (deltaSeconds: number) => void; disabled?: boolean };
   waveformZoom?: { level: number; onChange: (level: number) => void };
   loop?: { active: boolean; disabled?: boolean; onToggle: () => void };
   onSplit?: { disabled?: boolean; onClick: () => void };
@@ -145,6 +146,7 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
   {
     type,
     waveformZoom,
+    seek,
     loop,
     onSplit,
     frameStep,
@@ -167,6 +169,19 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
   useEffect(() => {
     setRemainingTime(duration);
   }, [duration]);
+
+  const [seekSeconds, setSeekSeconds] = useState(10);
+  const seekDisabled = disabled || seek?.disabled || !duration;
+  useHotkeys(
+    'ArrowLeft, ArrowRight',
+    (event) => {
+      if (!event.shiftKey) {
+        seek?.by(event.key === 'ArrowLeft' ? -seekSeconds : seekSeconds);
+      }
+    },
+    { enabled: Boolean(seek) && !seekDisabled, preventDefault: true },
+    [seek, seekSeconds, seekDisabled],
+  );
 
   const handlePlayStatusChange = useCallback(() => {
     const nextState = !playing;
@@ -300,6 +315,44 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
         {secondsToMinute(currentTime)} / -{secondsToMinute(remainingTime)}
       </Duration>
       <SpeedController disabled={disabled} playerType={type} onChange={onRateChange} rate={rate} />
+      {seek && (
+        <ActionGroup>
+          <ActionButton
+            type="button"
+            aria-label={String(t('backward'))}
+            title={`${t('backward')} (←)`}
+            disabled={seekDisabled}
+            onClick={() => seek.by(-seekSeconds)}
+          >
+            ←
+          </ActionButton>
+          <FrameBadge
+            as="select"
+            aria-label={String(t('seekInterval'))}
+            title={String(t('seekInterval'))}
+            value={seekSeconds}
+            disabled={seekDisabled}
+            onChange={(event: React.ChangeEvent<HTMLSelectElement>) =>
+              setSeekSeconds(Number(event.currentTarget.value))
+            }
+          >
+            {[0.1, 0.5, 1, 2, 5, 10, 30].map((seconds) => (
+              <option key={seconds} value={seconds}>
+                {seconds}s
+              </option>
+            ))}
+          </FrameBadge>
+          <ActionButton
+            type="button"
+            aria-label={String(t('forward'))}
+            title={`${t('forward')} (→)`}
+            disabled={seekDisabled}
+            onClick={() => seek.by(seekSeconds)}
+          >
+            →
+          </ActionButton>
+        </ActionGroup>
+      )}
       {frameStep && (
         <ActionGroup>
           <Tooltip

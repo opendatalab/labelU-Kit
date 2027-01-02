@@ -260,6 +260,7 @@
   "next": "下一个",
   "increaseRate": "加速",
   "decreaseRate": "减速",
+  "seekInterval": "快进和后退步长",
   "forward": "前进",
   "backward": "后退",
   "selectThenPress": "选中后按",

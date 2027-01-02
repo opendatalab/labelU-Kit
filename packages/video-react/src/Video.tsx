@@ -375,38 +375,6 @@ const VideoAnnotator = forwardRef<HTMLDivElement | null, VideoProps>(function Fo
   );
 
   // ================== 快捷键 ==================
-  // 快进10s
-  useHotkeys(
-    'ArrowRight',
-    (e) => {
-      if (e.shiftKey) {
-        return;
-      }
-      seekBy(10);
-    },
-    {
-      enabled: !disabled,
-      preventDefault: true,
-    },
-    [seekBy],
-  );
-
-  // 后退10s
-  useHotkeys(
-    'ArrowLeft',
-    (e) => {
-      if (e.shiftKey) {
-        return;
-      }
-      seekBy(-10);
-    },
-    {
-      enabled: !disabled,
-      preventDefault: true,
-    },
-    [seekBy],
-  );
-
   // 逐帧前进 (. / Shift+Right)
   useHotkeys(
     'period, shift+ArrowRight',
@@ -587,6 +555,7 @@ const VideoAnnotator = forwardRef<HTMLDivElement | null, VideoProps>(function Fo
         ref={playerRef}
         wrapperRef={ref}
         disabled={disabled}
+        seek={{ by: seekBy, disabled }}
         waveformZoom={{ level: zoom, onChange: setZoom }}
         loop={{
           active: looping,
