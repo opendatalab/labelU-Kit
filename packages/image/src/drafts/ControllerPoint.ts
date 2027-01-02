@@ -186,6 +186,10 @@ export class ControllerPoint extends Point {
   }
 
   public destroy() {
+    if (this.isMouseOver && !this._disabled) {
+      this.isMouseOver = false;
+      cursorManager?.activate();
+    }
     super.destroy();
     this._onMoveHandlers = [];
     const emitter = this._context?.eventEmitter ?? eventEmitter;

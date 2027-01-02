@@ -67,6 +67,10 @@ export class Axis {
 
   // private _cursor: CrossCursor | null = null;
 
+  private _hasPanned: boolean = false;
+
+  private _pressSeq: number = 0;
+
   private _context: EngineContext | null = null;
 
   private _renderer: Renderer | null = null;
@@ -144,6 +148,11 @@ export class Axis {
     emitter.on(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
     emitter.on(EInternalEvent.Wheel, this._handleScroll);
     emitter.on(EInternalEvent.KeyUp, this._handleKeyUp);
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mouseup', this._handleWindowMouseUp, false);
+      window.addEventListener('blur', this._handleWindowBlur, false);
+    }
   }
 
   private _offEvents() {
@@ -155,13 +164,74 @@ export class Axis {
     emitter.off(EInternalEvent.RightMouseUp, this._handleRightMouseUp);
     emitter.off(EInternalEvent.Wheel, this._handleScroll);
     emitter.off(EInternalEvent.KeyUp, this._handleKeyUp);
+
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('mouseup', this._handleWindowMouseUp, false);
+      window.removeEventListener('blur', this._handleWindowBlur, false);
+    }
   }
+
+  private _handleWindowMouseUp = (e: MouseEvent) => {
+    if (e.target === this._renderer?.canvas) {
+      return;
+    }
+
+    if (!this._startPanPoint && !this._startMovePoint) {
+      return;
+    }
+
+    runWithEngineContext(this._context, () => {
+      const wasPanning = this._hasPanned;
+      this._startPanPoint = null;
+      this._startMovePoint = null;
+      this._hasPanned = false;
+      this._distanceX = 0;
+      this._distanceY = 0;
+
+      if (wasPanning) {
+        this._emitter.emit(EInternalEvent.PanEnd, e);
+      }
+
+      if (cursorManager?.currentCursor === 'grabbing' || cursorManager?.currentCursor === 'grab') {
+        this._recoverCursor();
+        this._context?.markDirty({ cursor: true });
+        this._ticker?.requestUpdate();
+      }
+    });
+  };
+
+  private _handleWindowBlur = () => {
+    if (
+      !this._startPanPoint &&
+      !this._startMovePoint &&
+      cursorManager?.currentCursor !== 'grabbing' &&
+      cursorManager?.currentCursor !== 'grab'
+    ) {
+      return;
+    }
+
+    runWithEngineContext(this._context, () => {
+      this._startPanPoint = null;
+      this._startMovePoint = null;
+      this._hasPanned = false;
+      this._distanceX = 0;
+      this._distanceY = 0;
+      this._recoverCursor();
+      this._context?.markDirty({ cursor: true });
+      this._ticker?.requestUpdate();
+    });
+  };
 
   private _handleKeyUp = () => {
     this._recoverCursor();
   };
 
   private _handleMoveStart = (e: MouseEvent) => {
+    this._pressSeq += 1;
+    this._hasPanned = false;
+    this._distanceX = 0;
+    this._distanceY = 0;
+
     // 起始点：鼠标点击位置：在画布内的真实坐标
     this._startPanPoint = {
       x: e.offsetX - this._x,
@@ -176,6 +246,8 @@ export class Axis {
   };
 
   private _handleLeftMouseDown = (e: MouseEvent) => {
+    this._pressSeq += 1;
+    this._hasPanned = false;
     this._startMovePoint = {
       x: e.offsetX,
       y: e.offsetY,
@@ -221,6 +293,28 @@ export class Axis {
 
   private _handleMouseMove = (e: MouseEvent) => {
     if (this._startPanPoint) {
+      // 真实浏览器事件中若鼠标左右键均已松开（如系统右键菜单/扩展吞掉 mouseup），自动退出拖拽态防止光标卡死
+      if (e.isTrusted && (e.buttons & 3) === 0) {
+        this._startPanPoint = null;
+        this._startMovePoint = null;
+        this._hasPanned = false;
+        this._distanceX = 0;
+        this._distanceY = 0;
+        this._recoverCursor();
+        cursorManager?.moveCursor(e.offsetX, e.offsetY);
+        this._context?.markDirty({ cursor: true });
+        this._ticker?.requestUpdate();
+        return;
+      }
+
+      // 鼠标尚未实际产生位移时不切入 grabbing 拖拽态，避免零位移抖动导致右键点击切换小手光标
+      const dx = this._startMovePoint ? e.offsetX - this._startMovePoint.x : 0;
+      const dy = this._startMovePoint ? e.offsetY - this._startMovePoint.y : 0;
+      if (!this._hasPanned && dx === 0 && dy === 0) {
+        return;
+      }
+
+      this._hasPanned = true;
       this._pan(e);
       cursorManager?.invokeCursor('grabbing');
       // 移动画布时隐藏鼠标指针，移动时始终在图片外面
@@ -253,11 +347,16 @@ export class Axis {
   }
 
   private _handleLeftMouseUp = () => {
+    const seq = this._pressSeq;
     // 内部可能有模块还在使用这些变量，所以延迟清空
     setTimeout(() => {
+      if (this._pressSeq !== seq) {
+        return;
+      }
       runWithEngineContext(this._context, () => {
         this._startMovePoint = null;
         this._startPanPoint = null;
+        this._hasPanned = false;
 
         this._distanceX = 0;
         this._distanceY = 0;
@@ -268,20 +367,39 @@ export class Axis {
   };
 
   private _handleRightMouseUp = (e: MouseEvent) => {
+    const seq = this._pressSeq;
+    const hadGrabbingCursor =
+      this._hasPanned || cursorManager?.currentCursor === 'grabbing' || cursorManager?.currentCursor === 'grab';
+
     this._startPanPoint = null;
     this._startMovePoint = null;
+    this._hasPanned = false;
 
     if (!this.isMoved) {
+      // 若按下期间曾切到 grabbing/grab（如微移后又回到原点），在派发选中事件前恢复默认光标，
+      // 避免光标永久卡在 grabbing，同时不覆盖后续选中命中控制点时设置的光标
+      if (hadGrabbingCursor) {
+        this._recoverCursor();
+        cursorManager?.moveCursor(e.offsetX, e.offsetY);
+        this._context?.markDirty({ cursor: true });
+        this._ticker?.requestUpdate();
+      }
       this._emitter.emit(EInternalEvent.RightMouseUpWithoutAxisChange, e);
     } else {
       // 内部可能有模块还在使用这些变量，所以延迟清空
       setTimeout(() => {
+        if (this._pressSeq !== seq) {
+          return;
+        }
         runWithEngineContext(this._context, () => {
           this._distanceX = 0;
           this._distanceY = 0;
 
           this._emitter.emit(EInternalEvent.PanEnd, e);
           this._recoverCursor();
+          cursorManager?.moveCursor(e.offsetX, e.offsetY);
+          this._context?.markDirty({ cursor: true });
+          this._ticker?.requestUpdate();
         });
       });
     }
@@ -323,6 +441,11 @@ export class Axis {
     this._distanceY = 0;
     this._startPanPoint = null;
     this._startMovePoint = null;
+    this._hasPanned = false;
+
+    if (cursorManager?.currentCursor === 'grabbing' || cursorManager?.currentCursor === 'grab') {
+      this._recoverCursor();
+    }
   }
 
   /**

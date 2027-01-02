@@ -1236,4 +1236,88 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
 
     engine.destroy();
   });
+
+  it('never leaves cursor stuck in grabbing/move state after right-click jitter, out-of-canvas release, blur, or draft destruction', () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      image: { url: '', rotate: 0 },
+      polygon: { labels: [{ key: '面', value: 'pg', color: '#ffaa00' }] } as any,
+    });
+
+    engine.loadData('polygon', [
+      {
+        id: 'pg-cursor',
+        order: 1,
+        type: 'line',
+        label: 'pg',
+        points: [
+          { id: 'p1', x: 100, y: 100 },
+          { id: 'p2', x: 260, y: 100 },
+          { id: 'p3', x: 260, y: 260 },
+          { id: 'p4', x: 100, y: 260 },
+        ],
+      },
+    ]);
+
+    const canvas = engine.renderer!.canvas;
+    const cm = engine.context.cursorManager!;
+    const mkMouse = (type: string, x: number, y: number, button = 0) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+
+    // 1. 右键按下 -> 零位移 mousemove -> 右键松开：不应切入 grabbing，也不应卡在 grabbing
+    canvas.dispatchEvent(mkMouse('mousemove', 180, 180, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 180, 180, 2));
+    canvas.dispatchEvent(mkMouse('mousemove', 180, 180, 2));
+    expect(cm.currentCursor).toBe('default');
+    canvas.dispatchEvent(mkMouse('mouseup', 180, 180, 2));
+    expect(cm.currentCursor).toBe('default');
+    expect(engine.toolMap.get('polygon')!.draft?.id).toBe('pg-cursor');
+
+    // 2. 右键按下 -> 抖动 +2px 后回到原点 (-2px) -> 松开（此时 isMoved=false）：光标必须立即恢复 default
+    canvas.dispatchEvent(mkMouse('mousedown', 500, 400, 2));
+    canvas.dispatchEvent(mkMouse('mousemove', 502, 400, 2));
+    expect(cm.currentCursor).toBe('grabbing');
+    canvas.dispatchEvent(mkMouse('mousemove', 500, 400, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 500, 400, 2));
+    expect(cm.currentCursor).toBe('default');
+    expect(engine.context.axis!.isPanning).toBe(false);
+
+    // 3. 右键在画布内按下并开始拖拽，但在画布外（window）松开：必须结束拖拽并恢复 default
+    canvas.dispatchEvent(mkMouse('mousedown', 400, 300, 2));
+    canvas.dispatchEvent(mkMouse('mousemove', 430, 320, 2));
+    expect(cm.currentCursor).toBe('grabbing');
+    expect(engine.context.axis!.isPanning).toBe(true);
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+    expect(engine.context.axis!.isPanning).toBe(false);
+    expect(cm.currentCursor).toBe('default');
+
+    // 4. 窗口 blur 兜底恢复
+    canvas.dispatchEvent(mkMouse('mousedown', 400, 300, 2));
+    canvas.dispatchEvent(mkMouse('mousemove', 420, 310, 2));
+    expect(cm.currentCursor).toBe('grabbing');
+    window.dispatchEvent(new Event('blur'));
+    expect(engine.context.axis!.isPanning).toBe(false);
+    expect(cm.currentCursor).toBe('default');
+
+    // 5. 悬停在控制点（光标为 move）时直接销毁草稿（例如按 Delete / clearData），光标应恢复 default
+    const centerPt = engine.context.axis!.getScaledCoord({ x: 180, y: 180 });
+    const cornerPt = engine.context.axis!.getScaledCoord({ x: 100, y: 100 });
+    canvas.dispatchEvent(mkMouse('mousemove', centerPt.x, centerPt.y, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', centerPt.x, centerPt.y, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', centerPt.x, centerPt.y, 2));
+    expect(engine.toolMap.get('polygon')!.draft?.id).toBe('pg-cursor');
+    canvas.dispatchEvent(mkMouse('mousemove', cornerPt.x, cornerPt.y, 0));
+    expect(cm.currentCursor).toBe('move');
+    engine.clearData();
+    expect(cm.currentCursor).toBe('default');
+
+    engine.destroy();
+  });
 });
