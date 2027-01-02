@@ -78,6 +78,7 @@ jobs:
         uses: changesets/action@v1
         with:
           publish: pnpm exec changeset publish
+          createGithubReleases: false
           title: 'chore(workspace): version packages'
           commit: 'chore(workspace): version packages'
         env:
@@ -86,6 +87,134 @@ jobs:
           # Do NOT set NPM_TOKEN or NODE_AUTH_TOKEN so npm uses OIDC Trusted Publishing.
           NPM_CONFIG_PROVENANCE: 'true'
           npm_config_registry: 'https://registry.npmjs.org/'
+
+      - name: Create GitHub Releases (sequential)
+        if: steps.changesets.outputs.published == 'true'
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const publishedPackages = JSON.parse(process.env.PUBLISHED_PACKAGES || '[]');
+            if (!Array.isArray(publishedPackages) || publishedPackages.length === 0) {
+              core.info('No published packages to create GitHub Releases for.');
+              return;
+            }
+
+            // Map package name -> package directory under packages/*
+            const pkgDirByName = new Map();
+            const packagesRoot = path.join(process.cwd(), 'packages');
+            if (fs.existsSync(packagesRoot)) {
+              for (const entry of fs.readdirSync(packagesRoot, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const dir = path.join(packagesRoot, entry.name);
+                const pkgJsonPath = path.join(dir, 'package.json');
+                if (!fs.existsSync(pkgJsonPath)) continue;
+                try {
+                  const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+                  if (pkgJson.name) {
+                    pkgDirByName.set(pkgJson.name, dir);
+                  }
+                } catch (err) {
+                  core.warning(`Failed to parse ${pkgJsonPath}: ${err.message}`);
+                }
+              }
+            }
+
+            const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+            const extractChangelogEntry = (pkgName, version) => {
+              const dir = pkgDirByName.get(pkgName);
+              if (!dir) return '';
+              const changelogPath = path.join(dir, 'CHANGELOG.md');
+              if (!fs.existsSync(changelogPath)) return '';
+              const content = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+              const headingRe = new RegExp(`^##\\s+${escapeRegExp(version)}(?:\\s+.*)?$`, 'm');
+              const match = headingRe.exec(content);
+              if (!match) return '';
+              const afterHeading = content.slice(match.index + match[0].length);
+              const nextHeading = /^##\s+/m.exec(afterHeading);
+              const section = nextHeading ? afterHeading.slice(0, nextHeading.index) : afterHeading;
+              return section.trim();
+            };
+
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const { owner, repo } = context.repo;
+
+            for (let i = 0; i < publishedPackages.length; i++) {
+              const { name, version } = publishedPackages[i];
+              const tagName = `${name}@${version}`;
+              core.info(`[${i + 1}/${publishedPackages.length}] Processing release ${tagName}`);
+
+              // Push tag created locally by `changeset publish` (skipped when createGithubReleases is false)
+              try {
+                await exec.exec('git', ['push', 'origin', `refs/tags/${tagName}`]);
+              } catch (err) {
+                core.warning(`git push tag ${tagName} returned non-zero (may already exist on origin): ${err.message}`);
+              }
+
+              // Skip cleanly if release already exists
+              let exists = false;
+              try {
+                await github.rest.repos.getReleaseByTag({ owner, repo, tag: tagName });
+                exists = true;
+              } catch (err) {
+                if (err.status !== 404) {
+                  core.warning(`getReleaseByTag(${tagName}) failed with status ${err.status}: ${err.message}`);
+                }
+              }
+
+              if (exists) {
+                core.info(`GitHub Release ${tagName} already exists — skipping.`);
+                continue;
+              }
+
+              const body = extractChangelogEntry(name, version) || `Release ${tagName}`;
+              const isPrerelease = version.includes('-');
+
+              for (let attempt = 1; attempt <= 2; attempt++) {
+                try {
+                  await github.rest.repos.createRelease({
+                    owner,
+                    repo,
+                    tag_name: tagName,
+                    name: tagName,
+                    target_commitish: context.sha,
+                    body,
+                    prerelease: isPrerelease,
+                  });
+                  core.info(`Created GitHub Release ${tagName}`);
+                  break;
+                } catch (err) {
+                  const errors = err.response?.data?.errors;
+                  const alreadyExists =
+                    err.status === 422 &&
+                    Array.isArray(errors) &&
+                    errors.some((e) => e.code === 'already_exists');
+                  if (alreadyExists) {
+                    core.info(`GitHub Release ${tagName} already exists (422) — skipping.`);
+                    break;
+                  }
+                  const retryable = err.status === 403 || err.status === 429 || (err.status >= 500 && err.status < 600);
+                  if (retryable && attempt === 1) {
+                    core.warning(`Transient error (${err.status}) creating ${tagName}; retrying after 5s...`);
+                    await sleep(5000);
+                    continue;
+                  }
+                  core.warning(`Failed to create GitHub Release ${tagName}: ${err.message}`);
+                  break;
+                }
+              }
+
+              if (i < publishedPackages.length - 1) {
+                await sleep(1500);
+              }
+            }
+        env:
+          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.publishedPackages }}
 
       - name: Notify opendatalab/labelU of released packages
         if: steps.changesets.outputs.published == 'true'
