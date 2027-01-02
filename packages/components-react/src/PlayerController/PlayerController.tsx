@@ -23,13 +23,42 @@ const ControllerWrapper = styled.div`
 
 const MIN_WAVEFORM_ZOOM = 1;
 const MAX_WAVEFORM_ZOOM = 8;
+const SEEK_INTERVAL_OPTIONS = [0.1, 0.5, 1, 2, 5, 10, 30] as const;
+const DEFAULT_SEEK_INTERVAL = 10;
+
+function getSeekIntervalStorageKey(type: PlayerType) {
+  return `labelu:${type}-seek-interval`;
+}
+
+function readStoredSeekInterval(type: PlayerType): number {
+  try {
+    const raw = localStorage.getItem(getSeekIntervalStorageKey(type));
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if ((SEEK_INTERVAL_OPTIONS as readonly number[]).includes(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage access errors (e.g. restricted iframe or private browsing)
+  }
+  return DEFAULT_SEEK_INTERVAL;
+}
+
+function writeStoredSeekInterval(type: PlayerType, seconds: number) {
+  try {
+    localStorage.setItem(getSeekIntervalStorageKey(type), String(seconds));
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 const Zoom = styled.div`
   display: flex;
-  margin: 0.25rem 1rem 0.25rem auto;
+  margin: 0.25rem 0.75rem 0.25rem auto;
 
   button {
-    min-width: 2rem;
+    min-width: 1.75rem;
     height: 2rem;
     background: #fff;
     border: 1px solid #ddd;
@@ -57,7 +86,7 @@ const ZoomTooltipContent = styled.span`
 `;
 
 const PlayStatus = styled.div`
-  margin: 0 1rem;
+  margin: 0 0.5rem 0 0.75rem;
 
   font-size: 24px;
   cursor: pointer;
@@ -65,14 +94,15 @@ const PlayStatus = styled.div`
 `;
 
 const Duration = styled.div`
-  margin: 0 1rem;
+  margin: 0 0.625rem 0 0.25rem;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 `;
 
 const ActionGroup = styled.div`
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.25rem;
   margin-left: 0.5rem;
 `;
 
@@ -81,9 +111,9 @@ const ActionButton = styled.button<{ active?: boolean }>`
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 2rem;
+  min-width: 1.75rem;
   height: 2rem;
-  padding: 0 0.5rem;
+  padding: 0 0.375rem;
   font-size: 12px;
   background: ${({ active }) => (active ? '#eff6ff' : '#fff')};
   color: ${({ active }) => (active ? '#2563eb' : '#334155')};
@@ -107,7 +137,7 @@ const FrameBadge = styled.span`
   display: inline-flex;
   align-items: center;
   height: 2rem;
-  padding: 0 0.5rem;
+  padding: 0 0.375rem;
   font-size: 12px;
   color: #475569;
   background: #f8fafc;
@@ -117,8 +147,31 @@ const FrameBadge = styled.span`
   white-space: nowrap;
 `;
 
+const SeekSelect = styled.select`
+  height: 2rem;
+  padding: 0 0.25rem;
+  font-size: 12px;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+
+  &:enabled:hover {
+    background: #f0f5ff;
+    border-color: #93c5fd;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+`;
+
 export interface PlayerControllerProps {
   type: PlayerType;
+  seek?: { by: (deltaSeconds: number) => void; disabled?: boolean };
   waveformZoom?: { level: number; onChange: (level: number) => void };
   loop?: { active: boolean; disabled?: boolean; onToggle: () => void };
   onSplit?: { disabled?: boolean; onClick: () => void };
@@ -145,6 +198,7 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
   {
     type,
     waveformZoom,
+    seek,
     loop,
     onSplit,
     frameStep,
@@ -167,6 +221,37 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
   useEffect(() => {
     setRemainingTime(duration);
   }, [duration]);
+
+  const [seekSeconds, setSeekSeconds] = useState<number>(() => readStoredSeekInterval(type));
+
+  useEffect(() => {
+    setSeekSeconds(readStoredSeekInterval(type));
+  }, [type]);
+
+  const handleSeekIntervalChange = useCallback(
+    (event: React.ChangeEvent<HTMLSelectElement>) => {
+      const nextSeconds = Number(event.currentTarget.value);
+      if ((SEEK_INTERVAL_OPTIONS as readonly number[]).includes(nextSeconds)) {
+        setSeekSeconds(nextSeconds);
+        writeStoredSeekInterval(type, nextSeconds);
+      }
+      event.currentTarget.blur();
+    },
+    [type],
+  );
+
+  const seekDisabled = Boolean(disabled || seek?.disabled || !duration);
+  useHotkeys(
+    'ArrowLeft, ArrowRight',
+    (event) => {
+      if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      seek?.by(event.key === 'ArrowLeft' ? -seekSeconds : seekSeconds);
+    },
+    { enabled: Boolean(seek) && !seekDisabled, preventDefault: true },
+    [seek, seekSeconds, seekDisabled],
+  );
 
   const handlePlayStatusChange = useCallback(() => {
     const nextState = !playing;
@@ -300,6 +385,64 @@ export const PlayerController = forwardRef<PlayerControllerRef, PlayerController
         {secondsToMinute(currentTime)} / -{secondsToMinute(remainingTime)}
       </Duration>
       <SpeedController disabled={disabled} playerType={type} onChange={onRateChange} rate={rate} />
+      {seek && (
+        <ActionGroup>
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('backward')} <Kbd dark>←</Kbd>
+              </ZoomTooltipContent>
+            }
+          >
+            <ZoomButtonWrap>
+              <ActionButton
+                type="button"
+                aria-label={String(t('backward'))}
+                disabled={seekDisabled}
+                onClick={() => seek.by(-seekSeconds)}
+              >
+                ←
+              </ActionButton>
+            </ZoomButtonWrap>
+          </Tooltip>
+          <Tooltip placement="top" overlay={<ZoomTooltipContent>{t('seekInterval')}</ZoomTooltipContent>}>
+            <ZoomButtonWrap>
+              <SeekSelect
+                aria-label={String(t('seekInterval'))}
+                value={seekSeconds}
+                disabled={seekDisabled}
+                onChange={handleSeekIntervalChange}
+              >
+                {SEEK_INTERVAL_OPTIONS.map((seconds) => (
+                  <option key={seconds} value={seconds}>
+                    {seconds}s
+                  </option>
+                ))}
+              </SeekSelect>
+            </ZoomButtonWrap>
+          </Tooltip>
+          <Tooltip
+            placement="top"
+            overlay={
+              <ZoomTooltipContent>
+                {t('forward')} <Kbd dark>→</Kbd>
+              </ZoomTooltipContent>
+            }
+          >
+            <ZoomButtonWrap>
+              <ActionButton
+                type="button"
+                aria-label={String(t('forward'))}
+                disabled={seekDisabled}
+                onClick={() => seek.by(seekSeconds)}
+              >
+                →
+              </ActionButton>
+            </ZoomButtonWrap>
+          </Tooltip>
+        </ActionGroup>
+      )}
       {frameStep && (
         <ActionGroup>
           <Tooltip

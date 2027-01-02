@@ -115,6 +115,7 @@ interface IProps {
   children?: React.ReactNode;
   onPlaying?: (time: number) => void;
   onStatusChange?: (isPlaying: boolean) => void;
+  seek?: PlayerControllerProps['seek'];
   waveformZoom?: PlayerControllerProps['waveformZoom'];
   loop?: PlayerControllerProps['loop'];
   onSplit?: PlayerControllerProps['onSplit'];
@@ -141,6 +142,7 @@ export const VideoPlayer = memo(
         onPlaying,
         onStatusChange,
         waveformZoom,
+        seek,
         loop,
         onSplit,
         frameStep,
@@ -371,6 +373,7 @@ export const VideoPlayer = memo(
                 ref={controllerRef}
                 type="video"
                 disabled={disabled}
+                seek={seek}
                 waveformZoom={waveformZoom}
                 loop={loop}
                 onSplit={onSplit}

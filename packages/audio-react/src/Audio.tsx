@@ -522,38 +522,6 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
     [duration, scrollTimelineToTime],
   );
 
-  // 快进10s
-  useHotkeys(
-    'ArrowRight',
-    (e) => {
-      if (e.shiftKey) {
-        return;
-      }
-      seekBy(10);
-    },
-    {
-      enabled: !disabled,
-      preventDefault: true,
-    },
-    [seekBy],
-  );
-
-  // 后退10s
-  useHotkeys(
-    'ArrowLeft',
-    (e) => {
-      if (e.shiftKey) {
-        return;
-      }
-      seekBy(-10);
-    },
-    {
-      enabled: !disabled,
-      preventDefault: true,
-    },
-    [seekBy],
-  );
-
   // 微调前进 0.5s
   useHotkeys(
     'shift+ArrowRight',
@@ -683,6 +651,7 @@ export const AudioAnnotator = forwardRef<HTMLDivElement, AudioAnnotatorProps>(fu
           ref={controllerRef}
           duration={duration}
           type="audio"
+          seek={{ by: seekBy, disabled }}
           waveformZoom={{ level: zoom, onChange: setZoom }}
           loop={{
             active: looping,
