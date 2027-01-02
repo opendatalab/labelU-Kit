@@ -4,7 +4,7 @@ import { useTranslation } from '@labelu/i18n';
 
 // import { useAnnotator } from '@/context';
 
-import { useTool } from '@/context/tool.context';
+import { useAnnotatorStore } from '@/store';
 
 import Slider from './Slider';
 import { ReactComponent as StrokeWidthIcon } from './assets/stroke-width.svg';
@@ -37,27 +37,33 @@ export const TitleWrapper = styled.div`
 `;
 
 export default function ToolStyle() {
-  const { engine } = useTool();
+  const engine = useAnnotatorStore((s) => s.engine);
   // @ts-ignore
   const { t } = useTranslation();
 
   const handleStrokeWidthChange = useCallback(
     (value: number) => {
-      engine.strokeWidth = value;
+      if (engine) {
+        engine.strokeWidth = value;
+      }
     },
     [engine],
   );
 
   const handleStrokeOpacityChange = useCallback(
     (value: number) => {
-      engine.strokeOpacity = value;
+      if (engine) {
+        engine.strokeOpacity = value;
+      }
     },
     [engine],
   );
 
   const handleFillOpacityChange = useCallback(
     (value: number) => {
-      engine.fillOpacity = value;
+      if (engine) {
+        engine.fillOpacity = value;
+      }
     },
     [engine],
   );

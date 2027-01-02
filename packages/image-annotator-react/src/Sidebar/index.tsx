@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import styled, { css } from 'styled-components';
 
 import { ReactComponent as ExpandIcon } from '@/assets/icons/arrow.svg';
-import { useSample } from '@/context/sample.context';
+import { useAnnotatorStoreShallow } from '@/store';
 
 const Cards = styled.div`
   display: flex;
@@ -89,7 +89,11 @@ export interface SidebarProps {
 }
 
 export default function Sidebar({ renderSidebar }: SidebarProps) {
-  const { samples, onSampleSelect, currentSample } = useSample();
+  const { samples, onSampleSelect, currentSample } = useAnnotatorStoreShallow((s) => ({
+    samples: s.samples,
+    onSampleSelect: s.selectSample,
+    currentSample: s.currentSample,
+  }));
   const [collapsed, setCollapsed] = useState<boolean>(false);
 
   const handleExpandTriggerClick = useCallback(() => {

@@ -5,7 +5,18 @@ import type {
   TextAnnotationType,
   TagAnnotationType,
 } from '@labelu/interface';
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useMemo } from 'react';
+import { useStore } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
+
+import {
+  AnnotatorStoreContext,
+  createAnnotatorStore,
+  getSortedImageAnnotations,
+  selectSelectedAnnotation,
+} from '../store';
+
+const FALLBACK_STORE = createAnnotatorStore();
 
 export type GlobalAnnotation = TextAnnotationEntity | TagAnnotationEntity;
 
@@ -41,7 +52,7 @@ export interface AnnotationContextType {
 
   onAnnotationsChange: (annotations: AnnotationWithTool[]) => void;
 
-  onAnnotationChange: (annotation: AnnotationWithTool) => void;
+  onAnnotationChange: (annotation: AnnotationWithTool, skipHistory?: boolean) => void;
 
   onAnnotationsRemove: (annotations: AnnotationDataInUI[]) => void;
 
@@ -56,12 +67,45 @@ export interface AnnotationContextType {
 
 export const AnnotationContext = createContext<AnnotationContextType>({} as AnnotationContextType);
 
-export function useAnnotationCtx() {
-  const contextValue = useContext(AnnotationContext);
+/**
+ * @deprecated 请优先使用 `useAnnotatorStore` / `useAnnotatorStoreShallow` 按需订阅状态
+ */
+export function useAnnotationCtx(): AnnotationContextType {
+  const storeApi = useContext(AnnotatorStoreContext);
+  const legacyContext = useContext(AnnotationContext);
 
-  if (Object.keys(contextValue).length === 0) {
-    throw new Error('useAnnotationCtx must be used within a AnnotationContext.Provider');
+  const state = useStore(
+    storeApi ?? FALLBACK_STORE,
+    useShallow((s) => ({
+      annotationsWithGlobal: s.annotationsWithGlobal,
+      selectedAnnotation: selectSelectedAnnotation(s),
+      preAnnotationsWithGlobal: s.preAnnotations,
+      allAnnotationsMapping: s.allAnnotationsMapping,
+      onAnnotationRemove: s.removeAnnotation,
+      onAnnotationsChange: s.upsertAnnotations,
+      onAnnotationChange: s.upsertAnnotation,
+      onAnnotationsRemove: s.removeAnnotations,
+      onAnnotationClear: s.clearAnnotations,
+      disabled: s.disabled,
+      orderVisible: s.orderVisible,
+      onOrderVisibleChange: s.setOrderVisible,
+    })),
+  );
+
+  const sortedImageAnnotations = useMemo(
+    () => getSortedImageAnnotations(state.annotationsWithGlobal),
+    [state.annotationsWithGlobal],
+  );
+
+  if (!storeApi) {
+    if (Object.keys(legacyContext).length === 0) {
+      throw new Error('useAnnotationCtx must be used within a AnnotationContext.Provider');
+    }
+    return legacyContext;
   }
 
-  return contextValue;
+  return {
+    ...state,
+    sortedImageAnnotations,
+  };
 }

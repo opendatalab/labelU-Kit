@@ -8,8 +8,7 @@ import { EInternalEvent } from '@labelu/image';
 import { tooltipStyle } from '@/Toolbar';
 import Slider from '@/Toolbar/Slider';
 import { PropertyWrapper, TitleWrapper } from '@/Toolbar/ToolStyle';
-import { useTool } from '@/context/tool.context';
-import { useAnnotationCtx } from '@/context/annotation.context';
+import { useAnnotatorStore, useAnnotatorStoreShallow } from '@/store';
 
 import { ReactComponent as SettingIcon } from './assets/setting.svg';
 import { ReactComponent as BrightnessIcon } from './assets/brightness.svg';
@@ -117,7 +116,7 @@ const ZoomBtn = styled.button`
 `;
 
 function Content() {
-  const { engine } = useTool();
+  const engine = useAnnotatorStore((s) => s.engine);
   // @ts-ignore
   const { t } = useTranslation();
 
@@ -153,8 +152,10 @@ function Content() {
 }
 
 export default function Footer() {
-  const { engine } = useTool();
-  const { disabled } = useAnnotationCtx();
+  const { engine, disabled } = useAnnotatorStoreShallow((s) => ({
+    engine: s.engine,
+    disabled: s.disabled,
+  }));
   // @ts-ignore
   const { t } = useTranslation();
   const [zoomPercent, setZoomPercent] = useState<number>(100);

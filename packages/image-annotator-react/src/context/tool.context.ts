@@ -1,9 +1,14 @@
 import type { ToolName, Annotator as ImageAnnotator, EditType } from '@labelu/image';
 import type { EnumerableAttribute, TextAttribute, ILabel, Attribute } from '@labelu/interface';
 import type { RefObject } from 'react';
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useMemo } from 'react';
+import { useStore } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 
 import type { ImageAnnotatorOptions } from '../hooks/useImageAnnotator';
+import { AnnotatorStoreContext, createAnnotatorStore, selectCurrentLabels } from '../store';
+
+const FALLBACK_STORE = createAnnotatorStore();
 
 export interface GlobalToolConfig {
   tag?: EnumerableAttribute[];
@@ -49,12 +54,65 @@ export interface ToolContextType {
 
 export const ToolContext = createContext<ToolContextType>({} as ToolContextType);
 
-export function useTool() {
-  const contextValue = useContext(ToolContext);
+/**
+ * @deprecated 请优先使用 `useAnnotatorStore` / `useAnnotatorStoreShallow` 按需订阅状态
+ */
+export function useTool(): ToolContextType {
+  const storeApi = useContext(AnnotatorStoreContext);
+  const legacyContext = useContext(ToolContext);
 
-  if (Object.keys(contextValue).length === 0) {
-    throw new Error('useTool must be used within a ToolContext.Provider');
+  const state = useStore(
+    storeApi ?? FALLBACK_STORE,
+    useShallow((s) => ({
+      engine: s.engine!,
+      currentTool: s.currentTool,
+      memorizeToolLabelMap: s.memorizeToolLabel,
+      config: s.config,
+      tools: s.tools,
+      selectedLabel: s.selectedLabel,
+      onLabelChange: s.selectLabel,
+      globalToolConfig: s.globalToolConfig,
+      labelMapping: s.labelMapping,
+      requestEdit: s.requestEdit,
+      preLabelMapping: s.preLabelMapping,
+      labels: selectCurrentLabels(s),
+      attributeModalOpen: s.attributeModalOpen,
+      setAttributeModalOpen: s.setAttributeModalOpen,
+      smartSelectEnabled: s.smartSelectEnabled,
+      smartSelectActive: s.smartSelectActive,
+      onToggleSmartSelect: s.toggleSmartSelect,
+    })),
+  );
+
+  const memorizeToolLabel = useMemo(
+    () => ({ current: state.memorizeToolLabelMap as Record<ToolName, Attribute> }),
+    [state.memorizeToolLabelMap],
+  );
+
+  if (!storeApi) {
+    if (Object.keys(legacyContext).length === 0) {
+      throw new Error('useTool must be used within a ToolContext.Provider');
+    }
+    return legacyContext;
   }
 
-  return contextValue;
+  return {
+    engine: state.engine,
+    currentTool: state.currentTool,
+    memorizeToolLabel,
+    config: state.config,
+    tools: state.tools,
+    selectedLabel: state.selectedLabel,
+    onLabelChange: state.onLabelChange,
+    globalToolConfig: state.globalToolConfig,
+    labelMapping: state.labelMapping,
+    requestEdit: state.requestEdit,
+    preLabelMapping: state.preLabelMapping,
+    labels: state.labels,
+    attributeModalOpen: state.attributeModalOpen,
+    setAttributeModalOpen: state.setAttributeModalOpen,
+    smartSelectEnabled: state.smartSelectEnabled,
+    smartSelectActive: state.smartSelectActive,
+    onToggleSmartSelect: state.onToggleSmartSelect,
+  };
 }

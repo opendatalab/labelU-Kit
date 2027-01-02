@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import styled, { css } from 'styled-components';
 import {
   AttributeTree,
@@ -21,9 +21,7 @@ import { DEFAULT_LABEL_COLOR, DEFAULT_LABEL_TEXT } from '@labelu/image';
 
 import { ReactComponent as DeleteIcon } from '@/assets/icons/delete.svg';
 import type { AnnotationDataInUI, AnnotationWithTool, GlobalAnnotation } from '@/context/annotation.context';
-import { useAnnotationCtx } from '@/context/annotation.context';
-import { useTool } from '@/context/tool.context';
-import { useSample } from '@/context/sample.context';
+import { getGlobalAnnotations, getSortedImageAnnotations, useAnnotatorStoreShallow } from '@/store';
 import { tooltipStyle } from '@/Toolbar';
 
 import AsideAttributeItem, { AttributeAction, Header } from './AsideAttributeItem';
@@ -200,25 +198,43 @@ function ClearAction({ onClear, disabled }: ClearActionProps) {
 }
 
 export function AttributePanel() {
-  const { engine, globalToolConfig, config, labelMapping, preLabelMapping } = useTool();
-  const { currentSample } = useSample();
   const {
-    sortedImageAnnotations,
+    engine,
+    globalToolConfig,
+    config,
+    labelMapping,
+    preLabelMapping,
+    currentSample,
     annotationsWithGlobal,
     allAnnotationsMapping,
-    selectedAnnotation,
+    selectedAnnotationId,
     preAnnotationsWithGlobal,
     onAnnotationsChange,
     onAnnotationClear,
     disabled,
-  } = useAnnotationCtx();
-  const [collapsed, setCollapsed] = useState<boolean>(false);
+    collapsed,
+  } = useAnnotatorStoreShallow((s) => ({
+    engine: s.engine,
+    globalToolConfig: s.globalToolConfig,
+    config: s.config,
+    labelMapping: s.labelMapping,
+    preLabelMapping: s.preLabelMapping,
+    currentSample: s.currentSample,
+    annotationsWithGlobal: s.annotationsWithGlobal,
+    allAnnotationsMapping: s.allAnnotationsMapping,
+    selectedAnnotationId: s.selectedAnnotationId,
+    preAnnotationsWithGlobal: s.preAnnotations,
+    onAnnotationsChange: s.upsertAnnotations,
+    onAnnotationClear: s.clearAnnotations,
+    disabled: s.disabled,
+    collapsed: s.attributePanelCollapsed,
+  }));
   const [modified, setModified] = useState<boolean>(false);
-  const globalAnnotations = useMemo(() => {
-    return Object.values(annotationsWithGlobal).filter((item) =>
-      ['text', 'tag'].includes((item as GlobalAnnotation).type),
-    ) as GlobalAnnotation[];
-  }, [annotationsWithGlobal]);
+  const sortedImageAnnotations = useMemo(
+    () => getSortedImageAnnotations(annotationsWithGlobal),
+    [annotationsWithGlobal],
+  );
+  const globalAnnotations = useMemo(() => getGlobalAnnotations(annotationsWithGlobal), [annotationsWithGlobal]);
 
   // @ts-ignore
   const { t } = useTranslation();
@@ -270,7 +286,7 @@ export function AttributePanel() {
   }, [globalToolConfig.tag, globalToolConfig.text, preLabelMapping?.tag, preLabelMapping?.text]);
 
   const flatGlobalTagAnnotations = useMemo(() => {
-    const result = globalAnnotations;
+    const result = [...globalAnnotations];
 
     if (globalAnnotations.length === 0 && !modified) {
       [preAnnotationsWithGlobal?.tag, preAnnotationsWithGlobal?.text].forEach((values) => {
@@ -338,18 +354,6 @@ export function AttributePanel() {
     sortedImageAnnotations.length,
   ]);
   const [activeKey, setActiveKey] = useState<HeaderType>(globals.length === 0 ? 'label' : 'global');
-
-  useEffect(() => {
-    const handleCollapse = () => {
-      setCollapsed((prev) => !prev);
-    };
-
-    document.addEventListener('attribute-collapse', handleCollapse as EventListener);
-
-    return () => {
-      document.removeEventListener('attribute-collapse', handleCollapse as EventListener);
-    };
-  }, []);
 
   const handleOnChange = useCallback(
     (
@@ -422,7 +426,7 @@ export function AttributePanel() {
                 return (
                   <AsideAttributeItem
                     key={item.id}
-                    active={item.id === selectedAnnotation?.id}
+                    active={item.id === selectedAnnotationId}
                     order={item.order}
                     annotation={item}
                     labelText={labelOfAnnotation?.key ?? item.label ?? DEFAULT_LABEL_TEXT}
@@ -434,7 +438,7 @@ export function AttributePanel() {
           ),
         };
       }),
-    [imageAnnotationsGroup, labelMapping, preLabelMapping, selectedAnnotation?.id],
+    [imageAnnotationsGroup, labelMapping, preLabelMapping, selectedAnnotationId],
   );
 
   return (

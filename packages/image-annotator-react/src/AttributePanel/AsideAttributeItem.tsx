@@ -15,10 +15,8 @@ import { ReactComponent as PolygonToolIcon } from '@/assets/tools/polygon.svg';
 import { ReactComponent as CuboidToolIcon } from '@/assets/tools/cuboid.svg';
 import { ReactComponent as RelationToolIcon } from '@/assets/tools/relation.svg';
 import { ReactComponent as UnknownIcon } from '@/assets/tools/unknown.svg';
-import { openAttributeModal } from '@/LabelSection';
 import type { AnnotationDataInUI } from '@/context/annotation.context';
-import { useAnnotationCtx } from '@/context/annotation.context';
-import { useTool } from '@/context/tool.context';
+import { useAnnotatorStore, useAnnotatorStoreApi, useAnnotatorStoreShallow } from '@/store';
 
 const ToolIconMapping: Record<
   ToolName,
@@ -128,9 +126,28 @@ export interface AttributeActionProps {
 }
 
 export function AttributeAction({ annotation, annotations, showEdit = true }: AttributeActionProps) {
-  const { engine, requestEdit, labelMapping, currentTool } = useTool();
-  const { onAnnotationChange, onAnnotationsChange, onAnnotationRemove, onAnnotationsRemove, disabled } =
-    useAnnotationCtx();
+  const storeApi = useAnnotatorStoreApi();
+  const {
+    engine,
+    requestEdit,
+    labelMapping,
+    currentTool,
+    onAnnotationChange,
+    onAnnotationsChange,
+    onAnnotationRemove,
+    onAnnotationsRemove,
+    disabled,
+  } = useAnnotatorStoreShallow((s) => ({
+    engine: s.engine,
+    requestEdit: s.requestEdit,
+    labelMapping: s.labelMapping,
+    currentTool: s.currentTool,
+    onAnnotationChange: s.upsertAnnotation,
+    onAnnotationsChange: s.upsertAnnotations,
+    onAnnotationRemove: s.removeAnnotation,
+    onAnnotationsRemove: s.removeAnnotations,
+    disabled: s.disabled,
+  }));
   const requestEditable = useCallback(() => {
     if (annotation) {
       return typeof requestEdit === 'function'
@@ -175,7 +192,7 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
   }, [annotation, annotations]);
 
   const handleEditClick = (e: React.MouseEvent) => {
-    engine.selectAnnotation(annotation!.tool, annotation!.id);
+    engine?.selectAnnotation(annotation!.tool, annotation!.id);
     const secondaryEditable =
       typeof requestEdit === 'function'
         ? requestEdit('update', { label: annotation!.label, toolName: annotation!.tool })
@@ -189,15 +206,14 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
     const defaultLabelConfig = Object.values(labelMapping[annotation.tool])[0];
 
     // 如果预标注的标签不在用户配置中，打开编辑框时默认选中用户配置的第一个标签
-    if (currentTool === annotation!.tool && !currentLabelConfig) {
-      engine.setLabel(defaultLabelConfig.value);
+    if (currentTool === annotation!.tool && !currentLabelConfig && defaultLabelConfig) {
+      engine?.setLabel(defaultLabelConfig.value);
     }
 
-    // 等selectedAnnotation状态更新了再打开，因为Form里的值是从selectedAnnotation里取的
+    // 等 selectedAnnotation 状态更新后再打开属性表单
     setTimeout(() => {
-      openAttributeModal({
+      storeApi.getState().openAttributeModal({
         labelValue: annotation!.label,
-        engine,
         e,
         openModalAnyway: true,
         labelConfig: currentLabelConfig || defaultLabelConfig,
@@ -295,7 +311,7 @@ export function AttributeAction({ annotation, annotations, showEdit = true }: At
 }
 
 export default function AsideAttributeItem({ annotation, active, order, labelText, color }: AttributeItemProps) {
-  const { engine } = useTool();
+  const engine = useAnnotatorStore((s) => s.engine);
   const ToolIcon = ToolIconMapping[annotation.tool as ToolName] ?? UnknownIcon;
 
   return (

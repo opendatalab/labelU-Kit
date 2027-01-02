@@ -17,5 +17,5 @@
     "./src"
   ],
 
-  "exclude": ["./src/example"]
+  "exclude": ["./src/example", "**/*.test.ts", "**/*.test.tsx"]
 }

@@ -11,10 +11,7 @@ import { ReactComponent as RectIcon } from '@/assets/tools/rect.svg';
 import { ReactComponent as PolygonIcon } from '@/assets/tools/polygon.svg';
 import { ReactComponent as CuboidIcon } from '@/assets/tools/cuboid.svg';
 import { ReactComponent as RelationIcon } from '@/assets/tools/relation.svg';
-import { useTool } from '@/context/tool.context';
-import { useAnnotationCtx } from '@/context/annotation.context';
-import { useHistoryCtx } from '@/context/history.context';
-import { dragModalRef } from '@/LabelSection';
+import { useAnnotatorStoreApi, useAnnotatorStoreShallow } from '@/store';
 
 import ToolStyle from './ToolStyle';
 import { getImageHotkeys } from './hotkeys.const';
@@ -51,7 +48,7 @@ const ToolStyleWrapper = styled.div`
 
 function SparkleIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+    <svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
       <path
         d="M12 2L14.4 8.6L21 11L14.4 13.4L12 20L9.6 13.4L3 11L9.6 8.6L12 2Z"
         strokeLinecap="round"
@@ -63,10 +60,34 @@ function SparkleIcon() {
 }
 
 export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
-  const { engine, currentTool, tools, memorizeToolLabel, smartSelectEnabled, smartSelectActive, onToggleSmartSelect } =
-    useTool();
-  const { onOrderVisibleChange, orderVisible, disabled } = useAnnotationCtx();
-  const { redo, undo, futureRef, pastRef } = useHistoryCtx();
+  const storeApi = useAnnotatorStoreApi();
+  const {
+    currentTool,
+    tools,
+    orderVisible,
+    onOrderVisibleChange,
+    canUndo,
+    canRedo,
+    redo,
+    undo,
+    disabled,
+    smartSelectEnabled,
+    smartSelectActive,
+    onToggleSmartSelect,
+  } = useAnnotatorStoreShallow((s) => ({
+    currentTool: s.currentTool,
+    tools: s.tools,
+    orderVisible: s.orderVisible,
+    onOrderVisibleChange: s.setOrderVisible,
+    canUndo: s.canUndo,
+    canRedo: s.canRedo,
+    redo: s.redo,
+    undo: s.undo,
+    disabled: s.disabled,
+    smartSelectEnabled: s.smartSelectEnabled,
+    smartSelectActive: s.smartSelectActive,
+    onToggleSmartSelect: s.toggleSmartSelect,
+  }));
   // @ts-ignore
   const { t } = useTranslation();
 
@@ -85,31 +106,37 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
   );
 
   const handleUndo = useCallback(() => {
-    if (disabled || dragModalRef.current?.getVisibility()) {
+    const state = storeApi.getState();
+    if (state.disabled || state.attributeModalRef?.getVisibility()) {
       return;
     }
 
-    if (engine?.undoSketchVertex()) {
+    if (state.engine?.undoSketchVertex()) {
       return;
     }
 
     undo();
-  }, [disabled, engine, undo]);
+  }, [storeApi, undo]);
 
   const handleRedo = useCallback(() => {
-    if (disabled || dragModalRef.current?.getVisibility()) {
+    const state = storeApi.getState();
+    if (state.disabled || state.attributeModalRef?.getVisibility()) {
       return;
     }
 
     redo();
-  }, [disabled, redo]);
+  }, [storeApi, redo]);
 
-  const handleToolChange = (tool: ToolName) => () => {
-    if (smartSelectActive) {
-      onToggleSmartSelect?.();
-    }
-    engine.switch(tool, memorizeToolLabel.current?.[tool]?.value);
-  };
+  const handleToolChange = useCallback(
+    (tool: ToolName) => () => {
+      const state = storeApi.getState();
+      if (state.smartSelectActive) {
+        state.toggleSmartSelect();
+      }
+      state.engine?.switch(tool, state.memorizeToolLabel[tool]?.value);
+    },
+    [storeApi],
+  );
 
   useHotkeys('ctrl+z, meta+z', handleUndo, { enabled: !disabled, preventDefault: true }, [handleUndo, disabled]);
   useHotkeys('ctrl+shift+z, meta+shift+z', handleRedo, { enabled: !disabled, preventDefault: true }, [
@@ -119,8 +146,8 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
 
   return (
     <ToolbarWrapper
-      disableRedo={!futureRef.current?.length}
-      disableUndo={!!pastRef.current && pastRef.current.length <= 1}
+      disableRedo={!canRedo}
+      disableUndo={!canUndo}
       onOrderSwitch={onOrderVisibleChange}
       showOrder={orderVisible}
       onRedo={handleRedo}
