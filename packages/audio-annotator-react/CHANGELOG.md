@@ -1,5 +1,14 @@
 # @labelu/audio-annotator-react
 
+## 1.11.1
+
+### Patch Changes
+
+- Updated dependencies [f44e810]
+  - @labelu/audio-react@1.9.0
+  - @labelu/components-react@1.11.0
+  - @labelu/i18n@1.3.1
+
 ## 1.11.0
 
 ### Minor Changes

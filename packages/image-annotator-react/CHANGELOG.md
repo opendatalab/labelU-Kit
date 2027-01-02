@@ -1,5 +1,13 @@
 # @labelu/image-annotator-react
 
+## 2.6.1
+
+### Patch Changes
+
+- Updated dependencies [f44e810]
+  - @labelu/components-react@1.11.0
+  - @labelu/i18n@1.3.1
+
 ## 2.6.0
 
 ### Minor Changes
