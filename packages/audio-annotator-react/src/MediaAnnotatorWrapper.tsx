@@ -19,7 +19,7 @@ import type {
   AudioAnnotationInUI,
 } from '@labelu/interface';
 import type { EditType, MediaAnnotatorRef } from '@labelu/components-react';
-import { useRedoUndo } from '@labelu/components-react';
+import { uid, useRedoUndo } from '@labelu/components-react';
 import '@labelu/components-react/dist/style.css';
 import cloneDeep from 'lodash.clonedeep';
 
@@ -178,6 +178,10 @@ export interface MediaPlayerProps {
    */
   onAnnotateEnd?: (annotation: AudioAnnotationInUI, e?: MouseEvent) => void;
   /**
+   * 在当前播放时间点拆分选中片段
+   */
+  onSplitSegment?: (annotation: AudioAnnotationInUI, splitTime: number) => void;
+  /**
    * 编辑前的确认
    */
   requestEdit?: (
@@ -223,6 +227,11 @@ export interface AnnotatorProps {
       label?: string;
     },
   ) => boolean;
+
+  /**
+   * 视频帧率（仅视频标注器使用，默认 30）
+   */
+  fps?: number;
 
   /**
    * 是否可编辑
@@ -478,6 +487,51 @@ function ForwardAnnotator(
       setSelectedAnnotation(_annotation);
     },
     [updateAnnotationsWithGlobal],
+  );
+
+  const onSplitSegment = useCallback(
+    (segment: MediaAnnotationInUI, splitTime: number) => {
+      if (disabled || segment.type !== 'segment') {
+        return;
+      }
+
+      if (splitTime <= segment.start + 0.02 || splitTime >= segment.end - 0.02) {
+        return;
+      }
+
+      if (
+        typeof requestEdit === 'function' &&
+        (!requestEdit('update', { toolName: 'segment', label: segment.label }) ||
+          !requestEdit('create', { toolName: 'segment', label: segment.label }))
+      ) {
+        return;
+      }
+
+      let maxOrder = 0;
+      sortedMediaAnnotations.forEach((item) => {
+        maxOrder = Math.max(maxOrder, item.order || 0);
+      });
+
+      const leftPart: MediaAnnotationInUI = {
+        ...cloneDeep(segment),
+        end: splitTime,
+      };
+      const rightPart: MediaAnnotationInUI = {
+        ...cloneDeep(segment),
+        id: uid(),
+        start: splitTime,
+        end: segment.end,
+        order: maxOrder + 1,
+      };
+
+      updateAnnotationsWithGlobal((pre) => ({
+        ...pre!,
+        [leftPart.id]: leftPart,
+        [rightPart.id]: rightPart,
+      }));
+      setSelectedAnnotation(rightPart);
+    },
+    [disabled, requestEdit, sortedMediaAnnotations, updateAnnotationsWithGlobal],
   );
 
   const onAnnotationRemove = useCallback(
@@ -1000,6 +1054,7 @@ function ForwardAnnotator(
                     toolConfig,
                     onChange: onAnnotationChange,
                     onAdd: onAnnotationAdd,
+                    onSplitSegment,
                     showOrder: orderVisible,
                     onLoad: onMediaLoad,
                     onAnnotateEnd: handleAnnotateEnd,

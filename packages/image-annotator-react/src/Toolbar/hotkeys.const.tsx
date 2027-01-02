@@ -115,6 +115,32 @@ export function getImageHotkeys(t: (key: string) => string = (key) => i18n.t(key
           ),
         },
         {
+          name: t('copyAnnotation'),
+          content:
+            os === 'MacOS' ? (
+              <>
+                <Kbd>⌘</Kbd> + <Kbd>C</Kbd>
+              </>
+            ) : (
+              <>
+                <Kbd>Ctrl</Kbd> + <Kbd>C</Kbd>
+              </>
+            ),
+        },
+        {
+          name: t('pasteAnnotation'),
+          content:
+            os === 'MacOS' ? (
+              <>
+                <Kbd>⌘</Kbd> + <Kbd>V</Kbd>
+              </>
+            ) : (
+              <>
+                <Kbd>Ctrl</Kbd> + <Kbd>V</Kbd>
+              </>
+            ),
+        },
+        {
           name: t('editAttribute'),
           content: (
             <>
@@ -269,6 +295,19 @@ export function getImageHotkeys(t: (key: string) => string = (key) => i18n.t(key
                   {t('pointPress')} <Kbd>Alt</Kbd>, {t('thenClick')} <MouseLeftClick />
                 </>
               ),
+            },
+            {
+              name: t('undoVertex'),
+              content:
+                os === 'MacOS' ? (
+                  <>
+                    <Kbd>⌘</Kbd> + <Kbd>Z</Kbd>
+                  </>
+                ) : (
+                  <>
+                    <Kbd>Ctrl</Kbd> + <Kbd>Z</Kbd>
+                  </>
+                ),
             },
             {
               name: t('cropOverlap'),

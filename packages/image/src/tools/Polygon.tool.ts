@@ -274,6 +274,80 @@ export class PolygonTool extends Tool<PolygonData, PolygonStyle, PolygonToolOpti
     axis?.rerender();
   };
 
+  public undoLastVertex(): boolean {
+    const { sketch, config } = this;
+    if (!sketch) {
+      return false;
+    }
+
+    this._holdingSlopes = null;
+    this._holdingSlopeEdge = null;
+
+    if (config.lineType === 'spline') {
+      // shapes = [ClosedSpline, ...(Spline, slopeEdge, slopeStartPoint, slopeEndPoint)]
+      if (sketch.shapes.length <= 5) {
+        this.destroySketch();
+        axis?.rerender();
+        return true;
+      }
+
+      const polygonCurve = sketch.shapes[0] as ClosedSpline;
+      const lastCurve = sketch.shapes[sketch.shapes.length - 4] as Spline;
+      const cursorPoint = cloneDeep(lastCurve.coordinate[1]);
+
+      for (let i = 0; i < 4; i++) {
+        const removed = sketch.shapes.pop();
+        removed?.destroy();
+      }
+
+      const prevCoords = polygonCurve.plainCoordinate;
+      if (prevCoords.length > 2) {
+        polygonCurve.coordinate = [...prevCoords.slice(0, prevCoords.length - 2), cloneDeep(cursorPoint)];
+      }
+
+      const prevCtrl = polygonCurve.plainControlPoints;
+      if (prevCtrl.length > 4) {
+        // Each vertex contributes 2 control points; drop the removed vertex's 2 control points before the trailing cursor point
+        polygonCurve.controlPoints = [...prevCtrl.slice(0, prevCtrl.length - 3), prevCtrl[prevCtrl.length - 1]];
+      }
+
+      const newLastCurve = sketch.shapes[sketch.shapes.length - 4] as Spline;
+      if (newLastCurve) {
+        newLastCurve.coordinate[1] = cloneDeep(cursorPoint);
+        newLastCurve.controlPoints[1] = cloneDeep(cursorPoint);
+      }
+
+      sketch.update();
+      axis?.rerender();
+      return true;
+    }
+
+    // Straight-line polygon: shapes = [Polygon, Line_0, Line_1, ...]
+    if (sketch.shapes.length <= 2) {
+      this.destroySketch();
+      axis?.rerender();
+      return true;
+    }
+
+    const removedLine = sketch.shapes.pop() as Line | undefined;
+    const cursorPoint = removedLine ? cloneDeep(removedLine.coordinate[1]) : null;
+    removedLine?.destroy();
+
+    const prevCoords = sketch.shapes[0].plainCoordinate;
+    if (prevCoords.length > 2 && cursorPoint) {
+      sketch.shapes[0].coordinate = [...prevCoords.slice(0, prevCoords.length - 2), cloneDeep(cursorPoint)];
+    }
+
+    const newLastLine = sketch.shapes[sketch.shapes.length - 1] as Line | undefined;
+    if (newLastLine && cursorPoint) {
+      newLastLine.coordinate[1] = cloneDeep(cursorPoint);
+    }
+
+    sketch.update();
+    axis?.rerender();
+    return true;
+  }
+
   protected handleDelete = () => {
     const { sketch, draft } = this;
 

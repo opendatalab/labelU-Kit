@@ -180,6 +180,24 @@ export class Tool<Data extends BasicImageAnnotation, Style, Config extends Basic
     console.warn('clear is not implemented!');
   }
 
+  /**
+   * 撤销当前正在绘制草稿中的上一个顶点（由 PolygonTool / LineTool 覆写）
+   * @returns 是否消费了撤销事件
+   */
+  public undoLastVertex(): boolean {
+    return false;
+  }
+
+  /**
+   * 将当前画布上所有已绘制标注（含归档当前 draft）同步回内部 _data（画布坐标），便于增量加载不丢数据
+   */
+  public syncDataFromDrawing() {
+    this.archiveDraft();
+    if (this.drawing) {
+      this._data = Array.from(this.drawing.values()).map((annotation) => annotation.data);
+    }
+  }
+
   protected updateSketchStyleByLabel(_labelValue: string) {
     // do nothing
     console.warn('updateSketchStyleByLabel is not implemented!');

@@ -4,10 +4,10 @@ import { forwardRef } from 'react';
 import { MediaAnnotatorWrapper } from '@labelu/audio-annotator-react';
 import type { AudioAndVideoAnnotatorRef, AnnotatorProps } from '@labelu/audio-annotator-react';
 
-function ForwardAnnotator({ samples, ...props }: AnnotatorProps, ref: React.Ref<AudioAndVideoAnnotatorRef>) {
+function ForwardAnnotator({ samples, fps, ...props }: AnnotatorProps, ref: React.Ref<AudioAndVideoAnnotatorRef>) {
   return (
     <MediaAnnotatorWrapper mediaType="video" samples={samples} ref={ref} {...props}>
-      {(annotatorProps) => <VideoAnnotator {...annotatorProps} className="labelu-video-wrapper" />}
+      {(annotatorProps) => <VideoAnnotator fps={fps} {...annotatorProps} className="labelu-video-wrapper" />}
     </MediaAnnotatorWrapper>
   );
 }

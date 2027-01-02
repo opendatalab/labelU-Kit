@@ -9,7 +9,7 @@ import type {
   TextAttribute,
   EnumerableAttribute,
 } from '@labelu/interface';
-import { useRedoUndo } from '@labelu/components-react';
+import { useRedoUndo, uid } from '@labelu/components-react';
 import { TOOL_NAMES } from '@labelu/image';
 import type {
   AnnotationData,
@@ -24,6 +24,14 @@ import Sidebar from './Sidebar';
 import { AnnotatorToolbar } from './Toolbar';
 import { LabelSection, openAttributeModal } from './LabelSection';
 import { AttributePanel } from './AttributePanel';
+import { InteractivePromptOverlay } from './InteractivePromptOverlay';
+import type {
+  InteractivePromptBox,
+  InteractivePromptCandidate,
+  InteractivePromptHandler,
+  InteractivePromptPoint,
+  InteractivePromptRequest,
+} from './InteractivePromptOverlay';
 import type { ImageAnnotatorOptions } from './hooks/useImageAnnotator';
 import { useImageAnnotator } from './hooks/useImageAnnotator';
 import Footer from './Footer';
@@ -101,12 +109,24 @@ const AnnotationContainer = styled.div`
 `;
 
 export type { ImageAnnotatorOptions } from './hooks/useImageAnnotator';
+export type {
+  InteractivePromptPoint,
+  InteractivePromptBox,
+  InteractivePromptRequest,
+  InteractivePromptCandidate,
+  InteractivePromptHandler,
+};
 
 export interface AnnotatorRef {
   getAnnotations: () => Partial<Record<AllAnnotationType, AnnotationData[] | GlobalAnnotation[]>> | undefined;
   getSample: () => ImageSample | undefined;
 
   getEngine: () => ImageAnnotatorClass | null;
+
+  /**
+   * 增量追加标注并写入撤销/重做历史
+   */
+  addAnnotations: <T extends ToolName>(toolName: T, items: AnnotationToolData<T>) => void;
 }
 
 export interface ImageAnnotatorProps {
@@ -156,6 +176,11 @@ export interface ImageAnnotatorProps {
   requestEdit?: (type: EditType, payload: { toolName: ToolName; label?: string; modifiedProperty?: string }) => boolean;
 
   /**
+   * 交互式智能点选 / 框选（如 SAM）回调；传入时自动在工具栏显示 Smart Select 模式
+   */
+  onInteractivePrompt?: InteractivePromptHandler;
+
+  /**
    * 顶部距离
    *
    * @default 0
@@ -183,6 +208,7 @@ function ForwardAnnotator(
     selectedLabel: propsSelectedLabel,
     onToolChange: propsOnToolChange,
     selectedTool: propsSelectedTool,
+    onInteractivePrompt,
     onError,
     onLoad,
   }: ImageAnnotatorProps,
@@ -194,6 +220,9 @@ function ForwardAnnotator(
   // remember last tool
   const memorizeToolLabel = useRef<Record<ToolName, Attribute>>({} as Record<ToolName, Attribute>);
   const [attributeModalOpen, setAttributeModalOpen] = useState<boolean>(false);
+  const [smartSelectActive, setSmartSelectActive] = useState<boolean>(false);
+  const suppressLabelHistoryRef = useRef<boolean>(false);
+  const clipboardRef = useRef<{ tool: ToolName; data: AnnotationData; pasteCount: number } | null>(null);
   const isPreAnnotationEmpty = useMemo(() => {
     if (typeof preAnnotations === 'undefined') {
       return true;
@@ -686,7 +715,9 @@ function ForwardAnnotator(
         return;
       }
 
-      onAnnotationsChange(addToolNameToAnnotationData(engine!.getDataByTool()));
+      if (!suppressLabelHistoryRef.current) {
+        onAnnotationsChange(addToolNameToAnnotationData(engine!.getDataByTool()));
+      }
       const _label = engine?.activeToolName ? labelMappingByTool[engine.activeToolName][label] : undefined;
 
       setSelectedLabel(_label);
@@ -773,9 +804,10 @@ function ForwardAnnotator(
       engine?.selectAnnotation(undefined, undefined);
     },
     {
+      enabled: !smartSelectActive,
       preventDefault: true,
     },
-    [engine],
+    [engine, smartSelectActive],
   );
 
   // 上一个标记
@@ -845,6 +877,212 @@ function ForwardAnnotator(
     [attributeModalOpen, engine, labels, disabled],
   );
 
+  useEffect(() => {
+    if (disabled || !onInteractivePrompt) {
+      setSmartSelectActive(false);
+    }
+  }, [disabled, onInteractivePrompt]);
+
+  const addAnnotations = useCallback(
+    <T extends ToolName>(toolName: T, items: AnnotationToolData<T>) => {
+      if (!engine || !Array.isArray(items) || items.length === 0) {
+        return;
+      }
+
+      const added = engine.addAnnotations(toolName, items, { silent: true }) as unknown as AnnotationData[];
+      if (added.length > 0 && !disabled) {
+        suppressLabelHistoryRef.current = true;
+        try {
+          engine.selectAnnotation(toolName, added[0].id);
+        } finally {
+          suppressLabelHistoryRef.current = false;
+        }
+      }
+
+      onAnnotationsChange(addToolNameToAnnotationData(engine.getDataByTool()));
+    },
+    [disabled, engine, onAnnotationsChange],
+  );
+
+  const handleToggleSmartSelect = useCallback(() => {
+    if (disabled || !onInteractivePrompt) {
+      return;
+    }
+
+    setSmartSelectActive((prev) => {
+      const next = !prev;
+      if (next) {
+        engine?.selectAnnotation(undefined, undefined);
+      }
+      return next;
+    });
+  }, [disabled, engine, onInteractivePrompt]);
+
+  const handleAcceptPromptCandidates = useCallback(
+    (candidates: InteractivePromptCandidate[]) => {
+      if (!engine || disabled || candidates.length === 0) {
+        return;
+      }
+
+      const grouped: Partial<Record<'polygon' | 'rect', any[]>> = {};
+
+      candidates.forEach((cand) => {
+        const targetTool: 'polygon' | 'rect' =
+          cand.tool === 'rect' && config?.rect ? 'rect' : config?.polygon ? 'polygon' : cand.tool;
+        const toolLabels = config?.[targetTool]?.labels ?? [];
+        const resolvedLabel =
+          cand.label && toolLabels.some((item: ILabel) => item.value === cand.label)
+            ? cand.label
+            : selectedLabel && toolLabels.some((item: ILabel) => item.value === selectedLabel.value)
+            ? selectedLabel.value
+            : toolLabels[0]?.value || cand.label || 'noneAttribute';
+
+        if (targetTool === 'polygon' && Array.isArray(cand.points) && cand.points.length >= 3) {
+          if (!grouped.polygon) {
+            grouped.polygon = [];
+          }
+          grouped.polygon.push({
+            id: uid(),
+            type: 'line',
+            points: cand.points.map((pt) => ({ id: uid(), x: pt.x, y: pt.y })),
+            label: resolvedLabel,
+            visible: true,
+            attributes: cand.attributes,
+          });
+        } else if (
+          targetTool === 'rect' &&
+          typeof cand.x === 'number' &&
+          typeof cand.y === 'number' &&
+          typeof cand.width === 'number' &&
+          typeof cand.height === 'number'
+        ) {
+          if (!grouped.rect) {
+            grouped.rect = [];
+          }
+          grouped.rect.push({
+            id: uid(),
+            x: cand.x,
+            y: cand.y,
+            width: cand.width,
+            height: cand.height,
+            label: resolvedLabel,
+            visible: true,
+            attributes: cand.attributes,
+          });
+        }
+      });
+
+      if (grouped.polygon?.length) {
+        addAnnotations('polygon', grouped.polygon);
+      }
+      if (grouped.rect?.length) {
+        addAnnotations('rect', grouped.rect);
+      }
+    },
+    [addAnnotations, config, disabled, engine, selectedLabel],
+  );
+
+  // Copy selected annotation (Ctrl+C / Cmd+C)
+  useHotkeys(
+    'ctrl+c, meta+c',
+    (e) => {
+      if (window.getSelection()?.toString()) {
+        return;
+      }
+
+      const selected = engine?.getSelectedAnnotation();
+      const activeToolName = engine?.activeToolName;
+      if (!selected || !activeToolName || activeToolName === 'relation') {
+        return;
+      }
+
+      e.preventDefault();
+      clipboardRef.current = {
+        tool: activeToolName,
+        data: cloneDeep(selected),
+        pasteCount: 0,
+      };
+    },
+    {
+      enabled: !disabled && !attributeModalOpen && !smartSelectActive,
+    },
+    [engine, disabled, attributeModalOpen, smartSelectActive],
+  );
+
+  // Paste copied annotation with subtle offset (Ctrl+V / Cmd+V)
+  useHotkeys(
+    'ctrl+v, meta+v',
+    (e) => {
+      const clip = clipboardRef.current;
+      if (!clip || !engine) {
+        return;
+      }
+
+      if (
+        typeof requestEdit === 'function' &&
+        !requestEdit('create', { toolName: clip.tool, label: (clip.data as any).label })
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      clip.pasteCount += 1;
+      const offset = 16 * clip.pasteCount;
+      const meta = engine.getImageMeta();
+      const clampX = (x: number) => (meta.width > 0 ? Math.min(Math.max(0, x), meta.width) : x);
+      const clampY = (y: number) => (meta.height > 0 ? Math.min(Math.max(0, y), meta.height) : y);
+      const cloned: any = cloneDeep(clip.data);
+      cloned.id = uid();
+      delete cloned.order;
+
+      if (clip.tool === 'rect') {
+        cloned.x =
+          meta.width > 0 ? Math.min(cloned.x + offset, Math.max(0, meta.width - cloned.width)) : cloned.x + offset;
+        cloned.y =
+          meta.height > 0 ? Math.min(cloned.y + offset, Math.max(0, meta.height - cloned.height)) : cloned.y + offset;
+      } else if (clip.tool === 'point') {
+        cloned.x = clampX(cloned.x + offset);
+        cloned.y = clampY(cloned.y + offset);
+      } else if (clip.tool === 'polygon' || clip.tool === 'line') {
+        if (Array.isArray(cloned.points)) {
+          cloned.points = cloned.points.map((pt: any) => ({
+            ...pt,
+            id: uid(),
+            x: clampX(pt.x + offset),
+            y: clampY(pt.y + offset),
+          }));
+        }
+        if (Array.isArray(cloned.controlPoints)) {
+          cloned.controlPoints = cloned.controlPoints.map((pt: any) => ({
+            ...pt,
+            x: clampX(pt.x + offset),
+            y: clampY(pt.y + offset),
+          }));
+        }
+      } else if (clip.tool === 'cuboid') {
+        (['front', 'back'] as const).forEach((face) => {
+          if (!cloned[face]) {
+            return;
+          }
+          (['tl', 'tr', 'br', 'bl'] as const).forEach((corner) => {
+            if (cloned[face][corner]) {
+              cloned[face][corner] = {
+                x: clampX(cloned[face][corner].x + offset),
+                y: clampY(cloned[face][corner].y + offset),
+              };
+            }
+          });
+        });
+      }
+
+      addAnnotations(clip.tool, [cloned] as AnnotationToolData<typeof clip.tool>);
+    },
+    {
+      enabled: !disabled && !attributeModalOpen && !smartSelectActive,
+    },
+    [addAnnotations, engine, disabled, attributeModalOpen, smartSelectActive, requestEdit],
+  );
+
   useImperativeHandle(ref, () => ({
     getAnnotations: () => {
       const result: Partial<Record<AllAnnotationType, AnnotationData[] | GlobalAnnotation[]>> = {};
@@ -867,6 +1105,8 @@ function ForwardAnnotator(
     getSample: () => currentSample,
 
     getEngine: () => engine,
+
+    addAnnotations,
   }));
 
   const annotationContextValue = useMemo(
@@ -918,6 +1158,9 @@ function ForwardAnnotator(
       labels,
       attributeModalOpen,
       setAttributeModalOpen,
+      smartSelectEnabled: Boolean(onInteractivePrompt),
+      smartSelectActive,
+      onToggleSmartSelect: handleToggleSmartSelect,
     }),
     [
       engine,
@@ -933,6 +1176,9 @@ function ForwardAnnotator(
       labels,
       attributeModalOpen,
       setAttributeModalOpen,
+      onInteractivePrompt,
+      smartSelectActive,
+      handleToggleSmartSelect,
     ],
   );
 
@@ -971,6 +1217,18 @@ function ForwardAnnotator(
                 <Sidebar renderSidebar={renderSidebar} />
                 <ContentMid>
                   <AnnotationContainer ref={containerRef} />
+                  {onInteractivePrompt && (
+                    <InteractivePromptOverlay
+                      engine={engine}
+                      active={smartSelectActive && !disabled}
+                      sampleUrl={currentSample?.url}
+                      activeLabel={selectedLabel}
+                      activeTool={currentTool}
+                      onInteractivePrompt={onInteractivePrompt}
+                      onAccept={handleAcceptPromptCandidates}
+                      onExit={() => setSmartSelectActive(false)}
+                    />
+                  )}
                   <Footer />
                 </ContentMid>
                 {attributeSide}

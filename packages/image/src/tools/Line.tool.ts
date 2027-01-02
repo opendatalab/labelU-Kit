@@ -57,25 +57,24 @@ export interface LineToolOptions extends BasicToolParams<LineData, LineStyle> {
 @ToolWrapper
 export class LineTool extends Tool<LineData, LineStyle, LineToolOptions> {
   static convertToCanvasCoordinates(data: LineData[]) {
-    let _data = data.map((item) => ({
-      ...item,
-      points: item.points.map((point) => ({
-        ...point,
-        ...axis!.convertSourceCoordinate(point),
-      })),
-    }));
-
-    if (data?.[0]?.type === 'spline') {
-      _data = _data.map((item) => ({
+    return data.map((item) => {
+      const converted: LineData = {
         ...item,
-        controlPoints: item.controlPoints!.map((point) => ({
+        points: item.points.map((point) => ({
           ...point,
           ...axis!.convertSourceCoordinate(point),
         })),
-      }));
-    }
+      };
 
-    return _data;
+      if (item.type === 'spline' && Array.isArray(item.controlPoints)) {
+        converted.controlPoints = item.controlPoints.map((point) => ({
+          ...point,
+          ...axis!.convertSourceCoordinate(point),
+        }));
+      }
+
+      return converted;
+    });
   }
 
   static create({ data, ...config }: LineToolOptions) {
@@ -467,6 +466,62 @@ export class LineTool extends Tool<LineData, LineStyle, LineToolOptions> {
 
     axis?.rerender();
   };
+
+  public undoLastVertex(): boolean {
+    const { sketch, config } = this;
+    if (!sketch) {
+      return false;
+    }
+
+    this._holdingSlopes = null;
+    this._holdingSlopeEdge = null;
+
+    if (config.lineType === 'spline') {
+      if (sketch.shapes.length <= 4) {
+        this.destroySketch();
+        axis?.rerender();
+        return true;
+      }
+
+      const lastCurve = sketch.shapes[sketch.shapes.length - 4] as Spline;
+      const cursorPoint = cloneDeep(lastCurve.coordinate[1]);
+
+      for (let i = 0; i < 4; i++) {
+        const removed = sketch.shapes.pop();
+        removed?.destroy();
+      }
+
+      const newLastCurve = sketch.shapes[sketch.shapes.length - 4] as Spline;
+      if (newLastCurve) {
+        newLastCurve.coordinate[1] = cloneDeep(cursorPoint);
+        newLastCurve.controlPoints[1] = cloneDeep(cursorPoint);
+      }
+
+      sketch.update();
+      axis?.rerender();
+      return true;
+    }
+
+    // Straight-line mode: shapes = [Line_0, Line_1, ...]
+    if (sketch.shapes.length <= 1) {
+      this.destroySketch();
+      axis?.rerender();
+      return true;
+    }
+
+    const removedLine = sketch.shapes.pop() as Line | undefined;
+    const cursorPoint = removedLine ? cloneDeep(removedLine.coordinate[1]) : null;
+    removedLine?.destroy();
+
+    const newLastLine = sketch.shapes[sketch.shapes.length - 1] as Line | undefined;
+    if (newLastLine && cursorPoint) {
+      newLastLine.coordinate[1] = cloneDeep(cursorPoint);
+    }
+
+    sketch.update();
+    axis?.rerender();
+    return true;
+  }
 
   protected handleDelete = () => {
     const { sketch, draft } = this;

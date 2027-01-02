@@ -49,8 +49,22 @@ const ToolStyleWrapper = styled.div`
   color: #333;
 `;
 
+function SparkleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+      <path
+        d="M12 2L14.4 8.6L21 11L14.4 13.4L12 20L9.6 13.4L3 11L9.6 8.6L12 2Z"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M19 3V6M17.5 4.5H20.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
-  const { engine, currentTool, tools, memorizeToolLabel } = useTool();
+  const { engine, currentTool, tools, memorizeToolLabel, smartSelectEnabled, smartSelectActive, onToggleSmartSelect } =
+    useTool();
   const { onOrderVisibleChange, orderVisible, disabled } = useAnnotationCtx();
   const { redo, undo, futureRef, pastRef } = useHistoryCtx();
   // @ts-ignore
@@ -75,8 +89,12 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
       return;
     }
 
+    if (engine?.undoSketchVertex()) {
+      return;
+    }
+
     undo();
-  }, [disabled, undo]);
+  }, [disabled, engine, undo]);
 
   const handleRedo = useCallback(() => {
     if (disabled || dragModalRef.current?.getVisibility()) {
@@ -87,11 +105,17 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
   }, [disabled, redo]);
 
   const handleToolChange = (tool: ToolName) => () => {
+    if (smartSelectActive) {
+      onToggleSmartSelect?.();
+    }
     engine.switch(tool, memorizeToolLabel.current?.[tool]?.value);
   };
 
-  useHotkeys('ctrl+z, meta+z', handleUndo, { enabled: !disabled }, [handleUndo, disabled]);
-  useHotkeys('ctrl+shift+z, meta+shift+z', handleRedo, { enabled: !disabled }, [handleRedo, disabled]);
+  useHotkeys('ctrl+z, meta+z', handleUndo, { enabled: !disabled, preventDefault: true }, [handleUndo, disabled]);
+  useHotkeys('ctrl+shift+z, meta+shift+z', handleRedo, { enabled: !disabled, preventDefault: true }, [
+    handleRedo,
+    disabled,
+  ]);
 
   return (
     <ToolbarWrapper
@@ -99,19 +123,30 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
       disableUndo={!!pastRef.current && pastRef.current.length <= 1}
       onOrderSwitch={onOrderVisibleChange}
       showOrder={orderVisible}
-      onRedo={redo}
-      onUndo={undo}
+      onRedo={handleRedo}
+      onUndo={handleUndo}
       tools={
         <>
           {tools.map((tool) => {
             return (
               <Tooltip key={tool} overlay={<span>{toolNameTextMapping[tool]}</span>} placement="topLeft">
-                <Toolbar.Item active={currentTool === tool} onClick={handleToolChange(tool)}>
+                <Toolbar.Item active={!smartSelectActive && currentTool === tool} onClick={handleToolChange(tool)}>
                   {iconMapping[tool]}
                 </Toolbar.Item>
               </Tooltip>
             );
           })}
+          {smartSelectEnabled && !disabled && (
+            <Tooltip overlay={<span>{t('smartSelectTip')}</span>} placement="topLeft">
+              <Toolbar.Item
+                active={Boolean(smartSelectActive)}
+                onClick={onToggleSmartSelect}
+                aria-label={String(t('smartSelect'))}
+              >
+                <SparkleIcon />
+              </Toolbar.Item>
+            </Tooltip>
+          )}
           <Tooltip overlayStyle={tooltipStyle} overlay={<ToolStyle />} placement="bottomLeft">
             <ToolStyleWrapper>{t('toolStyle')}</ToolStyleWrapper>
           </Tooltip>
