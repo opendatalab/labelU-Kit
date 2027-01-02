@@ -11,8 +11,8 @@ import message from 'antd/es/message';
 import { useTranslation } from '@labelu/i18n';
 
 import FancyForm from '@/components/FancyForm';
-import videoSegmentTemplate from '@/constant/templates/videoSegment.template';
-import videoFrameTemplate from '@/constant/templates/videoFrame.template';
+import getVideoSegmentTemplate from '@/constant/templates/videoSegment.template';
+import getVideoFrameTemplate from '@/constant/templates/videoFrame.template';
 
 const defaultConfig = {
   segment: [
@@ -48,35 +48,65 @@ const defaultSamples = [
   },
 ];
 
+function videoConfigToFormValues(cfg: typeof defaultConfig) {
+  return {
+    tools: {
+      segment: {
+        tool: 'videoSegmentTool',
+        config: {
+          attributes: cfg.segment ?? [],
+        },
+      },
+      frame: {
+        tool: 'videoFrameTool',
+        config: {
+          attributes: cfg.frame ?? [],
+        },
+      },
+    },
+  };
+}
+
+function formValuesToVideoConfig(values: any, prev: typeof defaultConfig) {
+  return {
+    segment: values?.tools?.segment?.config?.attributes ?? prev.segment ?? [],
+    frame: values?.tools?.frame?.config?.attributes ?? prev.frame ?? [],
+  };
+}
+
 export default function VideoPage() {
   const annotatorRef = useRef<AudioAndVideoAnnotatorRef>(null);
-  const [editingType, setEditingType] = useState<VideoAnnotationType>('segment');
+  const [editingType] = useState<VideoAnnotationType>('segment');
   const { t } = useTranslation();
 
   const [configOpen, setConfigOpen] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
   const [config, setConfig] = useState(defaultConfig);
-  const [currentSample, updateSample] = useState(defaultSamples[0]);
   const [form] = Form.useForm();
   const [result, setResult] = useState<any>({});
-  const showDrawer = useCallback(() => {
-    setConfigOpen(true);
-  }, []);
 
-  const items: TabsProps['items'] = [
-    {
-      key: 'segment',
-      label: t('segment'),
-      forceRender: true,
-      children: <FancyForm template={videoSegmentTemplate} name={['tools', 'segment']} />,
-    },
-    {
-      key: 'frame',
-      label: t('timestamp'),
-      forceRender: true,
-      children: <FancyForm template={videoFrameTemplate} name={['tools', 'frame']} />,
-    },
-  ];
+  const showDrawer = useCallback(() => {
+    form.setFieldsValue(videoConfigToFormValues(config));
+    setConfigOpen(true);
+  }, [config, form]);
+
+  const items: TabsProps['items'] = useMemo(
+    () => [
+      {
+        key: 'segment',
+        label: t('segment'),
+        forceRender: true,
+        children: <FancyForm template={getVideoSegmentTemplate(t)} name={['tools', 'segment']} />,
+      },
+      {
+        key: 'frame',
+        label: t('timestamp'),
+        forceRender: true,
+        children: <FancyForm template={getVideoFrameTemplate(t)} name={['tools', 'frame']} />,
+      },
+    ],
+    [t],
+  );
 
   const showResult = useCallback(() => {
     const annotations = annotatorRef.current?.getAnnotations();
@@ -96,16 +126,13 @@ export default function VideoPage() {
   };
 
   const onFinish = (values: any) => {
-    setConfig({
-      segment: values.tools.segment?.labels ?? [],
-      frame: values.tools.frame?.labels ?? [],
-    });
+    setConfig((prev) => formValuesToVideoConfig(values, prev));
   };
 
   const onOk = () => {
     setResultOpen(false);
     // 复制到剪切板
-    navigator.clipboard.writeText(JSON.stringify(currentSample.data, null, 2));
+    navigator.clipboard.writeText(JSON.stringify(result, null, 2));
     message.success(t('copied'));
   };
 
@@ -120,6 +147,8 @@ export default function VideoPage() {
     );
   }, [t, showDrawer, showResult]);
 
+  const initialValues = useMemo(() => videoConfigToFormValues(defaultConfig), []);
+
   return (
     <>
       <Annotator
@@ -132,33 +161,7 @@ export default function VideoPage() {
         config={config}
       />
       <Drawer width={480} title={t('annotationConfig')} onClose={onClose} open={configOpen}>
-        <Form
-          form={form}
-          layout="vertical"
-          onFinish={onFinish}
-          initialValues={{
-            tools: {
-              segment: {
-                labels: [
-                  {
-                    color: '#a600ff',
-                    key: '游艇行驶',
-                    value: 'ship',
-                  },
-                ],
-              },
-              frame: {
-                labels: [
-                  {
-                    color: '#ff6600',
-                    key: '汽车出现',
-                    value: 'car',
-                  },
-                ],
-              },
-            },
-          }}
-        >
+        <Form form={form} layout="vertical" onFinish={onFinish} initialValues={initialValues}>
           <Tabs items={items} />
         </Form>
       </Drawer>
@@ -170,7 +173,7 @@ export default function VideoPage() {
         okText={t('copy')}
         onCancel={() => setResultOpen(false)}
       >
-        <CodeMirror value={JSON.stringify(result, null, 2)} extensions={[json()]} />
+        <CodeMirror value={JSON.stringify(result, null, 2)} extensions={[json()]} readOnly editable={false} />
       </Modal>
     </>
   );

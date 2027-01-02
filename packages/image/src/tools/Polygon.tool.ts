@@ -56,25 +56,24 @@ export interface PolygonToolOptions extends BasicToolParams<PolygonData, Polygon
 @ToolWrapper
 export class PolygonTool extends Tool<PolygonData, PolygonStyle, PolygonToolOptions> {
   static convertToCanvasCoordinates(data: PolygonData[]) {
-    let _data = data.map((item) => ({
-      ...item,
-      points: item.points.map((point) => ({
-        ...point,
-        ...axis!.convertSourceCoordinate(point),
-      })),
-    }));
-
-    if (data?.[0]?.type === 'spline') {
-      _data = _data.map((item) => ({
+    return data.map((item) => {
+      const converted: PolygonData = {
         ...item,
-        controlPoints: item.controlPoints!.map((point) => ({
+        points: item.points.map((point) => ({
           ...point,
           ...axis!.convertSourceCoordinate(point),
         })),
-      }));
-    }
+      };
 
-    return _data;
+      if (item.type === 'spline' && Array.isArray(item.controlPoints)) {
+        converted.controlPoints = item.controlPoints.map((point) => ({
+          ...point,
+          ...axis!.convertSourceCoordinate(point),
+        }));
+      }
+
+      return converted;
+    });
   }
 
   static create({ data, ...config }: PolygonToolOptions) {

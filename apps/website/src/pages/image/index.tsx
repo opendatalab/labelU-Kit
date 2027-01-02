@@ -10,15 +10,14 @@ import { Button, Drawer, Form, Tabs } from 'antd';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import Modal from 'antd/es/modal/Modal';
 import message from 'antd/es/message';
-import { i18n, useTranslation } from '@labelu/i18n';
+import { useTranslation } from '@labelu/i18n';
 
-import lineTemplate from '@/constant/templates/line.template';
-import rectTemplate from '@/constant/templates/rect.template';
-import polygonTemplate from '@/constant/templates/polygon.template';
-import pointTemplate from '@/constant/templates/point.template';
-import cuboidTemplate from '@/constant/templates/cuboid.template';
-import tagTemplate from '@/constant/templates/tag.template';
-import textTemplate from '@/constant/templates/text.template';
+import getLineTemplate from '@/constant/templates/line.template';
+import getRectTemplate from '@/constant/templates/rect.template';
+import getPolygonTemplate from '@/constant/templates/polygon.template';
+import getPointTemplate from '@/constant/templates/point.template';
+import getCuboidTemplate from '@/constant/templates/cuboid.template';
+import getRelationTemplate from '@/constant/templates/relation.template';
 import FancyForm from '@/components/FancyForm';
 import { add } from '@/components/FancyInput';
 import { FancyAttributeList } from '@/components/CustomFancy/ListAttribute.fancy';
@@ -27,24 +26,13 @@ import { FancyCategoryAttribute } from '@/components/CustomFancy/CategoryAttribu
 add('list-attribute', FancyAttributeList);
 add('category-attribute', FancyCategoryAttribute);
 
-const templateMapping: Record<ToolName | 'tag' | 'text', any> = {
-  line: lineTemplate,
-  rect: rectTemplate,
-  polygon: polygonTemplate,
-  point: pointTemplate,
-  cuboid: cuboidTemplate,
-  tag: tagTemplate,
-  text: textTemplate,
-};
-
-const toolNameMapping = {
-  line: i18n.t('line'),
-  rect: i18n.t('rect'),
-  polygon: i18n.t('polygon'),
-  point: i18n.t('point'),
-  cuboid: i18n.t('cuboid'),
-  tag: i18n.t('tag'),
-  text: i18n.t('textDescription'),
+const templateFactories: Record<ToolName, (t: (key: string) => string) => any> = {
+  line: getLineTemplate,
+  rect: getRectTemplate,
+  polygon: getPolygonTemplate,
+  point: getPointTemplate,
+  cuboid: getCuboidTemplate,
+  relation: getRelationTemplate,
 };
 
 const presetSamples = [
@@ -624,7 +612,7 @@ const presetSamples = [
 const defaultConfig = {
   point: { maxPointAmount: 100, labels: [{ color: '#1899fb', key: '眼睛', value: 'eye' }] },
   line: {
-    lineType: 'line',
+    lineType: 'line' as const,
     minPointAmount: 2,
     maxPointAmount: 100,
     edgeAdsorptive: false,
@@ -632,8 +620,8 @@ const defaultConfig = {
   },
   rect: { minWidth: 1, minHeight: 1, labels: [{ color: '#00ff1e', key: '头盔', value: 'helmet' }] },
   polygon: {
-    lineType: 'line',
-    minPointAmount: 2,
+    lineType: 'line' as const,
+    minPointAmount: 3,
     maxPointAmount: 100,
     edgeAdsorptive: false,
     labels: [{ color: '#8400ff', key: '热气球', value: 'balloon' }],
@@ -641,21 +629,118 @@ const defaultConfig = {
   cuboid: {
     labels: [{ color: '#ff6d2e', key: '汽车', value: 'car' }],
   },
+  relation: {
+    labels: [{ color: '#00b894', key: '关联', value: 'relation' }],
+  },
 };
+
+function sdkConfigToFormValues(sdkConfig: Record<string, any>) {
+  return {
+    tools: {
+      point: {
+        tool: 'pointTool',
+        config: {
+          attributeConfigurable: true,
+          upperLimit: sdkConfig.point?.maxPointAmount ?? 100,
+          attributes: sdkConfig.point?.labels ?? [],
+        },
+      },
+      line: {
+        tool: 'lineTool',
+        config: {
+          attributeConfigurable: true,
+          lineType: sdkConfig.line?.lineType === 'spline' ? 1 : 0,
+          lowerLimitPointNum: sdkConfig.line?.minPointAmount ?? 2,
+          upperLimitPointNum: sdkConfig.line?.maxPointAmount ?? 100,
+          edgeAdsorption: Boolean(sdkConfig.line?.edgeAdsorptive),
+          attributes: sdkConfig.line?.labels ?? [],
+        },
+      },
+      rect: {
+        tool: 'rectTool',
+        config: {
+          attributeConfigurable: true,
+          minWidth: sdkConfig.rect?.minWidth ?? 1,
+          minHeight: sdkConfig.rect?.minHeight ?? 1,
+          attributes: sdkConfig.rect?.labels ?? [],
+        },
+      },
+      polygon: {
+        tool: 'polygonTool',
+        config: {
+          attributeConfigurable: true,
+          lineType: sdkConfig.polygon?.lineType === 'spline' ? 1 : 0,
+          lowerLimitPointNum: sdkConfig.polygon?.minPointAmount ?? 3,
+          upperLimitPointNum: sdkConfig.polygon?.maxPointAmount ?? 100,
+          edgeAdsorption: Boolean(sdkConfig.polygon?.edgeAdsorptive),
+          attributes: sdkConfig.polygon?.labels ?? [],
+        },
+      },
+      cuboid: {
+        tool: 'cuboidTool',
+        config: {
+          attributes: sdkConfig.cuboid?.labels ?? [],
+        },
+      },
+      relation: {
+        tool: 'relationTool',
+        config: {
+          attributes: sdkConfig.relation?.labels ?? [],
+        },
+      },
+    },
+  };
+}
+
+function formValuesToSdkConfig(values: any, prevConfig: Record<string, any>) {
+  const tools = values?.tools ?? {};
+  return {
+    point: {
+      maxPointAmount: tools.point?.config?.upperLimit ?? prevConfig.point?.maxPointAmount ?? 100,
+      labels: tools.point?.config?.attributes ?? prevConfig.point?.labels ?? [],
+    },
+    line: {
+      lineType: tools.line?.config?.lineType === 1 ? ('spline' as const) : ('line' as const),
+      minPointAmount: tools.line?.config?.lowerLimitPointNum ?? prevConfig.line?.minPointAmount ?? 2,
+      maxPointAmount: tools.line?.config?.upperLimitPointNum ?? prevConfig.line?.maxPointAmount ?? 100,
+      edgeAdsorptive: Boolean(tools.line?.config?.edgeAdsorption),
+      labels: tools.line?.config?.attributes ?? prevConfig.line?.labels ?? [],
+    },
+    rect: {
+      minWidth: tools.rect?.config?.minWidth ?? prevConfig.rect?.minWidth ?? 1,
+      minHeight: tools.rect?.config?.minHeight ?? prevConfig.rect?.minHeight ?? 1,
+      labels: tools.rect?.config?.attributes ?? prevConfig.rect?.labels ?? [],
+    },
+    polygon: {
+      lineType: tools.polygon?.config?.lineType === 1 ? ('spline' as const) : ('line' as const),
+      minPointAmount: tools.polygon?.config?.lowerLimitPointNum ?? prevConfig.polygon?.minPointAmount ?? 3,
+      maxPointAmount: tools.polygon?.config?.upperLimitPointNum ?? prevConfig.polygon?.maxPointAmount ?? 100,
+      edgeAdsorptive: Boolean(tools.polygon?.config?.edgeAdsorption),
+      labels: tools.polygon?.config?.attributes ?? prevConfig.polygon?.labels ?? [],
+    },
+    cuboid: {
+      labels: tools.cuboid?.config?.attributes ?? prevConfig.cuboid?.labels ?? [],
+    },
+    relation: {
+      labels: tools.relation?.config?.attributes ?? prevConfig.relation?.labels ?? [],
+    },
+  };
+}
 
 export default function ImagePage() {
   const annotatorRef = useRef<AnnotatorRef>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
-  const [config, setConfig] = useState(defaultConfig);
-  const [currentSample, updateSample] = useState(presetSamples[0]);
+  const [config, setConfig] = useState<any>(defaultConfig);
+  const [currentSample] = useState(presetSamples[0]);
   const { t } = useTranslation();
   const [result, setResult] = useState<any>({});
   const [form] = Form.useForm();
 
   const showDrawer = useCallback(() => {
+    form.setFieldsValue(sdkConfigToFormValues(config));
     setConfigOpen(true);
-  }, []);
+  }, [config, form]);
 
   const onClose = () => {
     form.validateFields().then(() => {
@@ -665,15 +750,31 @@ export default function ImagePage() {
   };
 
   const onFinish = (values: any) => {
-    setConfig(values.tools);
+    setConfig((prev: any) => formValuesToSdkConfig(values, prev));
   };
 
-  const items: TabsProps['items'] = TOOL_NAMES.map((item) => ({
-    key: item,
-    label: toolNameMapping[item],
-    forceRender: true,
-    children: <FancyForm template={templateMapping[item]} name={['tools', item]} />,
-  }));
+  const toolNameMapping = useMemo<Record<ToolName, string>>(
+    () => ({
+      line: t('line'),
+      rect: t('rect'),
+      polygon: t('polygon'),
+      point: t('point'),
+      cuboid: t('cuboid'),
+      relation: t('relation'),
+    }),
+    [t],
+  );
+
+  const items: TabsProps['items'] = useMemo(
+    () =>
+      TOOL_NAMES.map((item) => ({
+        key: item,
+        label: toolNameMapping[item],
+        forceRender: true,
+        children: <FancyForm template={templateFactories[item](t)} name={['tools', item]} />,
+      })),
+    [t, toolNameMapping],
+  );
 
   const onError = useCallback((err: any) => {
     message.error(err.message);
@@ -705,7 +806,7 @@ export default function ImagePage() {
   const onOk = () => {
     setResultOpen(false);
     // 复制到剪切板
-    navigator.clipboard.writeText(JSON.stringify(currentSample.data, null, 2));
+    navigator.clipboard.writeText(JSON.stringify(result, null, 2));
     message.success(t('copied'));
   };
 
@@ -720,11 +821,7 @@ export default function ImagePage() {
     );
   }, [t, showDrawer, showResult]);
 
-  const initialValues = useMemo(() => {
-    return {
-      tools: defaultConfig,
-    };
-  }, []);
+  const initialValues = useMemo(() => sdkConfigToFormValues(defaultConfig), []);
 
   return (
     <>
@@ -752,7 +849,7 @@ export default function ImagePage() {
         okText={t('copy')}
         onCancel={() => setResultOpen(false)}
       >
-        <CodeMirror value={JSON.stringify(result, null, 2)} extensions={[json()]} />
+        <CodeMirror value={JSON.stringify(result, null, 2)} extensions={[json()]} readOnly editable={false} />
       </Modal>
     </>
   );

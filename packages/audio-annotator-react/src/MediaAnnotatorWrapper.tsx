@@ -48,19 +48,19 @@ function generateDefaultValues(attributes?: (TextAttribute | EnumerableAttribute
       const stringItem = item as TextAttribute;
 
       values[stringItem.value] = stringItem.defaultValue || '';
-    }
+    } else {
+      const tagItem = item as EnumerableAttribute;
 
-    const tagItem = item as EnumerableAttribute;
-
-    if (Array.isArray(tagItem.options)) {
-      for (let i = 0; i < tagItem.options.length; i++) {
-        if (tagItem.options[i].isDefault) {
-          defaultValues.push(tagItem.options[i].value);
+      if (Array.isArray(tagItem.options)) {
+        for (let i = 0; i < tagItem.options.length; i++) {
+          if (tagItem.options[i].isDefault) {
+            defaultValues.push(tagItem.options[i].value);
+          }
         }
       }
-    }
 
-    values[tagItem.value] = defaultValues;
+      values[tagItem.value] = defaultValues;
+    }
   });
 
   return values;
@@ -232,6 +232,7 @@ export interface AnnotatorProps {
 }
 
 export interface AnnotatorWrapperProps extends AnnotatorProps {
+  mediaType?: 'audio' | 'video';
   children: (args: MediaPlayerProps) => React.ReactNode;
 }
 
@@ -255,6 +256,7 @@ function ForwardAnnotator(
     preAnnotations,
     requestEdit,
     disabled,
+    mediaType = 'audio',
     children,
   }: AnnotatorWrapperProps,
   ref: React.Ref<AudioAndVideoAnnotatorRef>,
@@ -661,21 +663,35 @@ function ForwardAnnotator(
   useHotkeys(
     'delete, backspace',
     () => {
-      if (selectedAnnotation) {
-        updateAnnotationsWithGlobal((pre) => {
-          if (pre) {
-            return omit(pre, selectedAnnotation.id);
-          }
-
-          return pre;
-        });
+      if (!selectedAnnotation) {
+        return;
       }
+
+      if (
+        typeof requestEdit === 'function' &&
+        !requestEdit('delete', {
+          toolName: selectedAnnotation.type,
+          label: selectedAnnotation.label,
+        })
+      ) {
+        return;
+      }
+
+      updateAnnotationsWithGlobal((pre) => {
+        if (pre) {
+          return omit(pre, selectedAnnotation.id);
+        }
+
+        return pre;
+      });
+      setSelectedAnnotation(undefined);
     },
     {
       keyup: true,
       keydown: false,
+      enabled: !disabled && !attributeModalOpen,
     },
-    [selectedAnnotation],
+    [selectedAnnotation, disabled, attributeModalOpen, requestEdit, updateAnnotationsWithGlobal],
   );
 
   useHotkeys(
@@ -693,6 +709,9 @@ function ForwardAnnotator(
   useHotkeys(
     'ArrowUp',
     () => {
+      if (sortedMediaAnnotations.length === 0) {
+        return;
+      }
       selectedIndexRef.current = Math.max(selectedIndexRef.current - 1, 0);
       setSelectedAnnotation((sortedMediaAnnotations as MediaAnnotationInUI[])[selectedIndexRef.current]);
     },
@@ -708,6 +727,9 @@ function ForwardAnnotator(
   useHotkeys(
     'ArrowDown',
     () => {
+      if (sortedMediaAnnotations.length === 0) {
+        return;
+      }
       selectedIndexRef.current = Math.min(selectedIndexRef.current + 1, sortedMediaAnnotations.length - 1);
       setSelectedAnnotation((sortedMediaAnnotations as MediaAnnotationInUI[])[selectedIndexRef.current]);
     },
@@ -751,11 +773,45 @@ function ForwardAnnotator(
 
   const playerInstance = useMemo(() => {
     return {
-      getCurrentTime: () => playerRef.current?.getCurrentTime(),
-      setCurrentTime: (time: number) => playerRef.current?.setTime(time),
-      getDuration: () => playerRef.current?.getDuration(),
-      play: () => playerRef.current?.play(),
-      pause: () => playerRef.current?.pause(),
+      getCurrentTime: () => {
+        const player = playerRef.current;
+        if (!player) {
+          return 0;
+        }
+        if (typeof player.getCurrentTime === 'function') {
+          return player.getCurrentTime();
+        }
+        if (typeof player.currentTime === 'function') {
+          return player.currentTime();
+        }
+        return 0;
+      },
+      setCurrentTime: (time: number) => {
+        const player = playerRef.current;
+        if (!player) {
+          return;
+        }
+        if (typeof player.setTime === 'function') {
+          player.setTime(time);
+        } else if (typeof player.currentTime === 'function') {
+          player.currentTime(time);
+        }
+      },
+      getDuration: () => {
+        const player = playerRef.current;
+        if (!player) {
+          return 0;
+        }
+        if (typeof player.getDuration === 'function') {
+          return player.getDuration();
+        }
+        if (typeof player.duration === 'function') {
+          return player.duration();
+        }
+        return 0;
+      },
+      play: () => playerRef.current?.play?.(),
+      pause: () => playerRef.current?.pause?.(),
     };
   }, []);
 
@@ -821,8 +877,8 @@ function ForwardAnnotator(
   const onMediaLoad = useCallback(() => {
     annotatorRef.current?.reset();
     annotatorRef.current?.updateTime(0);
-    playerRef.current?.setTime(0);
-  }, []);
+    playerInstance.setCurrentTime(0);
+  }, [playerInstance]);
 
   const annotationContextValue = useMemo(
     () => ({
@@ -864,6 +920,7 @@ function ForwardAnnotator(
   const toolContextValue = useMemo(() => {
     return {
       player: playerInstance,
+      mediaType,
       currentTool,
       selectedLabel,
       onLabelChange,
@@ -882,6 +939,7 @@ function ForwardAnnotator(
     };
   }, [
     playerInstance,
+    mediaType,
     currentTool,
     selectedLabel,
     onLabelChange,

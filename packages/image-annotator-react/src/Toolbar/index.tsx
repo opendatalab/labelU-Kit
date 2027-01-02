@@ -17,7 +17,7 @@ import { useHistoryCtx } from '@/context/history.context';
 import { dragModalRef } from '@/LabelSection';
 
 import ToolStyle from './ToolStyle';
-import hotkeysConst from './hotkeys.const';
+import { getImageHotkeys } from './hotkeys.const';
 
 const ToolbarWrapper = styled(Toolbar)`
   color: rgba(0, 0, 0, 0.6);
@@ -51,10 +51,12 @@ const ToolStyleWrapper = styled.div`
 
 export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
   const { engine, currentTool, tools, memorizeToolLabel } = useTool();
-  const { onOrderVisibleChange, orderVisible } = useAnnotationCtx();
+  const { onOrderVisibleChange, orderVisible, disabled } = useAnnotationCtx();
   const { redo, undo, futureRef, pastRef } = useHistoryCtx();
   // @ts-ignore
   const { t } = useTranslation();
+
+  const hotkeysItems = useMemo(() => getImageHotkeys(t), [t]);
 
   const toolNameTextMapping = useMemo(
     () => ({
@@ -69,19 +71,27 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
   );
 
   const handleUndo = useCallback(() => {
-    if (dragModalRef.current?.getVisibility()) {
+    if (disabled || dragModalRef.current?.getVisibility()) {
       return;
     }
 
     undo();
-  }, [undo]);
+  }, [disabled, undo]);
+
+  const handleRedo = useCallback(() => {
+    if (disabled || dragModalRef.current?.getVisibility()) {
+      return;
+    }
+
+    redo();
+  }, [disabled, redo]);
 
   const handleToolChange = (tool: ToolName) => () => {
     engine.switch(tool, memorizeToolLabel.current?.[tool]?.value);
   };
 
-  useHotkeys('ctrl+z, meta+z', handleUndo, [handleUndo]);
-  useHotkeys('ctrl+shift+z, meta+shift+z', redo, [undo]);
+  useHotkeys('ctrl+z, meta+z', handleUndo, { enabled: !disabled }, [handleUndo, disabled]);
+  useHotkeys('ctrl+shift+z, meta+shift+z', handleRedo, { enabled: !disabled }, [handleRedo, disabled]);
 
   return (
     <ToolbarWrapper
@@ -110,7 +120,7 @@ export function AnnotatorToolbar({ extra, right }: IToolbarInEditorProps) {
       extra={
         <>
           {extra}
-          <Tooltip overlayStyle={tooltipStyle} overlay={<HotkeyPanel items={hotkeysConst} />} placement="bottomLeft">
+          <Tooltip overlayStyle={tooltipStyle} overlay={<HotkeyPanel items={hotkeysItems} />} placement="bottomLeft">
             <Toolbar.Item>{t('hotkeys')}</Toolbar.Item>
           </Tooltip>
         </>

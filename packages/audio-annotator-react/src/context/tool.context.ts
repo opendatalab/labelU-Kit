@@ -23,6 +23,8 @@ export interface ToolContextType {
     play: () => void;
   };
 
+  mediaType?: 'audio' | 'video';
+
   currentTool: MediaAnnotationType | undefined;
 
   onAttributeChange: (payload: Record<string, string | string[]>) => void;
