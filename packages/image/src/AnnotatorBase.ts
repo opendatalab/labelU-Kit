@@ -272,6 +272,9 @@ export class AnnotatorBase {
 
       if (activeDraft?.group) {
         collectShapeCommands(activeDraft.group, overlayCommands, 'screen');
+        if (activeDraft.selectionShape) {
+          collectShapeCommands(activeDraft.selectionShape, overlayCommands, 'screen');
+        }
       }
 
       if (rbush?.nearestPoint) {

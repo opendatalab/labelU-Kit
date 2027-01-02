@@ -9,6 +9,7 @@ import { AnnotationPolygon, type PolygonData } from '../annotations';
 import type { Group, PointStyle, PolygonStyle } from '../shapes';
 import { Polygon } from '../shapes';
 import { axis, eventEmitter, monitor, rbush } from '../singletons';
+import { runWithEngineContext } from '../core/EngineContext';
 import type { AnnotationParams } from '../annotations/Annotation';
 import { Annotation } from '../annotations/Annotation';
 import { ControllerPoint } from './ControllerPoint';
@@ -61,8 +62,9 @@ export class DraftPolygon extends Draft<PolygonData, PolygonStyle | PointStyle |
     this._setupShapes();
     this.onMouseUp(this._onMouseUp);
 
-    eventEmitter.on(EInternalEvent.KeyDown, this._onKeyDown);
-    eventEmitter.on(EInternalEvent.KeyUp, this._onKeyUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.on(EInternalEvent.KeyDown, this._onKeyDown);
+    emitter.on(EInternalEvent.KeyUp, this._onKeyUp);
     this.finishSetup();
   }
 
@@ -169,50 +171,58 @@ export class DraftPolygon extends Draft<PolygonData, PolygonStyle | PointStyle |
     );
 
     if (polygons.length > 0) {
-      const firstPolygon = polygons.shift();
-      // NOTE: 生成的多边形坐标最后一个点和第一个点是重复的，需要删除
-      firstPolygon![0].pop();
-      // 第一个多边形使用当前多边形的id
-      this.data.points = firstPolygon![0].map((item: number[]) => {
-        return {
-          id: uid(),
-          ...axis!.getOriginalCoord({
-            x: item[0],
-            y: item[1],
-          }),
-        };
-      });
-      // 更新当前草稿
-      this.group.clear();
-      this._setupShapes();
-      // 创建新的多边形标注
-      const newAnnotationsData = polygons.map((items, index) => {
-        // NOTE: 生成的多边形坐标最后一个点和第一个点是重复的，需要删除
-        items[0].pop();
+      runWithEngineContext(this._context, () => {
+        // 异步裁剪返回前草稿可能已被销毁
+        if (!this.data) {
+          return;
+        }
 
-        return {
-          ...cloneDeep(this.data),
-          id: uid(),
-          order: monitor!.getMaxOrder() + index + 1,
-          points: items[0].map((item: number[]) => {
-            return {
-              id: uid(),
-              ...axis!.getOriginalCoord({
-                x: item[0],
-                y: item[1],
-              }),
-            };
-          }),
-        };
+        const firstPolygon = polygons.shift();
+        // NOTE: 生成的多边形坐标最后一个点和第一个点是重复的，需要删除
+        firstPolygon![0].pop();
+        // 第一个多边形使用当前多边形的id
+        this.data.points = firstPolygon![0].map((item: number[]) => {
+          return {
+            id: uid(),
+            ...axis!.getOriginalCoord({
+              x: item[0],
+              y: item[1],
+            }),
+          };
+        });
+        // 更新当前草稿
+        this.group.clear();
+        this._setupShapes();
+        // 创建新的多边形标注
+        const newAnnotationsData = polygons.map((items, index) => {
+          // NOTE: 生成的多边形坐标最后一个点和第一个点是重复的，需要删除
+          items[0].pop();
+
+          return {
+            ...cloneDeep(this.data),
+            id: uid(),
+            order: monitor!.getMaxOrder() + index + 1,
+            points: items[0].map((item: number[]) => {
+              return {
+                id: uid(),
+                ...axis!.getOriginalCoord({
+                  x: item[0],
+                  y: item[1],
+                }),
+              };
+            }),
+          };
+        });
+        this._tool.createAnnotationsFromData(newAnnotationsData);
+        this._context?.markDirty({ static: true, draft: true });
+        axis?.rerender();
+        Tool.onAdd(
+          newAnnotationsData.map((item) => ({
+            ...item,
+            points: item.points.map((point) => axis!.convertCanvasCoordinate(point)),
+          })),
+        );
       });
-      this._tool.createAnnotationsFromData(newAnnotationsData);
-      axis?.rerender();
-      Tool.onAdd(
-        newAnnotationsData.map((item) => ({
-          ...item,
-          points: item.points.map((point) => axis!.convertCanvasCoordinate(point)),
-        })),
-      );
     }
   }
 
@@ -593,8 +603,9 @@ export class DraftPolygon extends Draft<PolygonData, PolygonStyle | PointStyle |
 
   public destroy() {
     super.destroy();
-    eventEmitter.off(EInternalEvent.KeyDown, this._onKeyDown);
-    eventEmitter.off(EInternalEvent.KeyUp, this._onKeyUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.KeyDown, this._onKeyDown);
+    emitter.off(EInternalEvent.KeyUp, this._onKeyUp);
   }
 
   public syncCoordToData() {

@@ -1320,4 +1320,204 @@ describe('Annotator multi-instance isolation & WebGL2/Canvas2D backends', () => 
 
     engine.destroy();
   });
+
+  it('supports keyboard shortcuts across all shapes (Alt+Click insert/delete, Alt+X crop, Shift line, Ctrl+Z vertex, Esc, Delete/Backspace, Space pan, blur reset)', async () => {
+    const container = makeContainer();
+    const engine = new Annotator({
+      container,
+      width: 800,
+      height: 600,
+      image: { url: '', rotate: 0 },
+      rect: { labels: [{ key: '矩形', value: 'r', color: '#ff0000' }], outOfImage: true } as any,
+      point: { labels: [{ key: '点', value: 'p', color: '#00ff00' }], outOfImage: true } as any,
+      line: { labels: [{ key: '线', value: 'l', color: '#0000ff' }], outOfImage: true, edgeAdsorptive: false } as any,
+      polygon: {
+        labels: [{ key: '面', value: 'pg', color: '#ffaa00' }],
+        outOfImage: true,
+        edgeAdsorptive: false,
+      } as any,
+      cuboid: { labels: [{ key: '框3D', value: 'c', color: '#aa00ff' }], outOfImage: true } as any,
+    });
+
+    const canvas = engine.renderer!.canvas;
+    const mkMouse = (type: string, x: number, y: number, button = 0) => {
+      const ev = new MouseEvent(type, { button });
+      Object.defineProperty(ev, 'offsetX', { value: x });
+      Object.defineProperty(ev, 'offsetY', { value: y });
+      return ev;
+    };
+    const keyDown = (key: string, init: KeyboardEventInit = {}) =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
+    const keyUp = (key: string, init: KeyboardEventInit = {}) =>
+      document.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, ...init }));
+
+    // 1. 多边形绘制中 Ctrl+Z 撤回顶点 & Esc 取消绘制
+    engine.switch('polygon', 'pg');
+    const polyTool = engine.toolMap.get('polygon')!;
+    for (const [x, y] of [
+      [50, 50],
+      [150, 50],
+      [150, 150],
+    ]) {
+      canvas.dispatchEvent(mkMouse('mousemove', x, y, 0));
+      canvas.dispatchEvent(mkMouse('mousedown', x, y, 0));
+      canvas.dispatchEvent(mkMouse('mouseup', x, y, 0));
+      engine.context.axis!.resetOffset();
+    }
+    expect(polyTool.sketch!.shapes[0].coordinate.length).toBe(4);
+    expect(engine.undoSketchVertex()).toBe(true);
+    expect(polyTool.sketch!.shapes[0].coordinate.length).toBe(3);
+    keyDown('Escape');
+    keyUp('Escape');
+    expect(polyTool.sketch).toBeNull();
+
+    // 2. 多边形选中后：Alt+悬停边+左键插点、Alt+左键删点、Esc(selectAnnotation(undefined,undefined))取消选中
+    engine.loadData('polygon', [
+      {
+        id: 'pg-main',
+        order: 1,
+        type: 'line',
+        label: 'pg',
+        points: [
+          { id: 'v1', x: 100, y: 100 },
+          { id: 'v2', x: 300, y: 100 },
+          { id: 'v3', x: 300, y: 300 },
+          { id: 'v4', x: 100, y: 300 },
+        ],
+      },
+      {
+        id: 'pg-overlap',
+        order: 2,
+        type: 'line',
+        label: 'pg',
+        points: [
+          { id: 'o1', x: 200, y: 150 },
+          { id: 'o2', x: 360, y: 150 },
+          { id: 'o3', x: 360, y: 250 },
+          { id: 'o4', x: 200, y: 250 },
+        ],
+      },
+    ]);
+
+    engine.selectAnnotation('polygon', 'pg-main');
+    expect(polyTool.draft?.id).toBe('pg-main');
+
+    // Alt + 悬停上边 (200, 100) + 左键点击插入顶点
+    keyDown('Alt', { altKey: true });
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 100, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 100, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 100, 0));
+    keyUp('Alt');
+    expect(polyTool.draft!.data.points.length).toBe(5);
+
+    // Alt + 点击刚插入的顶点 (200, 100) 删除顶点
+    keyDown('Alt', { altKey: true });
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 100, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 100, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 100, 0));
+    keyUp('Alt');
+    expect(polyTool.draft!.data.points.length).toBe(4);
+
+    // 3. Alt + X 裁剪多边形重叠区域：异步返回后仍保持实例 EngineContext，新控制点可继续拖拽
+    keyDown('Alt', { altKey: true });
+    keyDown('x', { code: 'KeyX', altKey: true });
+    keyUp('x', { code: 'KeyX' });
+    keyUp('Alt');
+    // 等待异步 polygon-clipping 完成
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 裁剪后的多边形应当凹进去（顶点 > 4）且新的顶点控制点仍在当前实例上下文内可悬停拖拽
+    expect(polyTool.draft!.data.points.length).toBeGreaterThan(4);
+    const pt0 = { ...polyTool.draft!.data.points[0] };
+    canvas.dispatchEvent(mkMouse('mousemove', pt0.x, pt0.y, 0));
+    expect((engine.context.monitor!.hoveredShape as any)?.isMouseOver).toBe(true);
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', pt0.x, pt0.y, 0));
+    canvas.dispatchEvent(mkMouse('mousemove', pt0.x - 10, pt0.y - 10, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', pt0.x - 10, pt0.y - 10, 0));
+    engine.context.axis!.resetOffset();
+    expect(polyTool.draft!.data.points[0].x).toBeCloseTo(pt0.x - 10, 1);
+
+    // Esc 取消选中态（selectAnnotation(undefined, undefined)）
+    engine.selectAnnotation(undefined, undefined);
+    expect(polyTool.draft).toBeNull();
+
+    // 4. Line：Shift 绘制水平线、Ctrl+Z 撤回顶点、Alt+插点/删点、Backspace 删除
+    engine.switch('line', 'l');
+    const lineTool = engine.toolMap.get('line')!;
+    canvas.dispatchEvent(mkMouse('mousemove', 50, 420, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 50, 420, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 50, 420, 0));
+    keyDown('Shift', { shiftKey: true });
+    canvas.dispatchEvent(mkMouse('mousemove', 200, 432, 0));
+    // Shift 水平对齐后 y 应锁定在 420
+    expect(lineTool.sketch!.last()!.coordinate[1].y).toBeCloseTo(420, 1);
+    canvas.dispatchEvent(mkMouse('mousedown', 200, 432, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 200, 432, 0));
+    keyUp('Shift');
+    // 撤回一个顶点后再继续绘制并右键完成
+    expect(engine.undoSketchVertex()).toBe(true);
+    canvas.dispatchEvent(mkMouse('mousemove', 250, 420, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 250, 420, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 250, 420, 0));
+    engine.context.axis!.resetOffset();
+    canvas.dispatchEvent(mkMouse('mousedown', 250, 420, 2));
+    canvas.dispatchEvent(mkMouse('mouseup', 250, 420, 2));
+    expect(lineTool.draft).not.toBeNull();
+    expect(lineTool.draft!.data.points.length).toBe(2);
+
+    // Line 选中后 Alt+悬停线段插点 -> 变成 3 点，再 Alt+点击中间点删点 -> 变回 2 点
+    keyDown('Alt', { altKey: true });
+    canvas.dispatchEvent(mkMouse('mousemove', 150, 420, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 150, 420, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 150, 420, 0));
+    keyUp('Alt');
+    expect(lineTool.draft!.data.points.length).toBe(3);
+
+    keyDown('Alt', { altKey: true });
+    canvas.dispatchEvent(mkMouse('mousemove', 150, 420, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 150, 420, 0));
+    canvas.dispatchEvent(mkMouse('mouseup', 150, 420, 0));
+    keyUp('Alt');
+    expect(lineTool.draft!.data.points.length).toBe(2);
+
+    // Backspace 删除选中线条
+    keyDown('Backspace');
+    keyUp('Backspace');
+    expect(lineTool.draft).toBeNull();
+    expect(lineTool.data.length).toBe(0);
+
+    // 5. Rect：Esc 取消草图、Delete 删除选中矩形
+    engine.switch('rect', 'r');
+    const rectTool = engine.toolMap.get('rect')!;
+    canvas.dispatchEvent(mkMouse('mousemove', 450, 400, 0));
+    canvas.dispatchEvent(mkMouse('mousedown', 450, 400, 0));
+    canvas.dispatchEvent(mkMouse('mousemove', 550, 480, 0));
+    expect(rectTool.sketch).not.toBeNull();
+    keyDown('Escape');
+    keyUp('Escape');
+    expect(rectTool.sketch).toBeNull();
+
+    engine.loadData('rect', [{ id: 'r-del', order: 10, x: 450, y: 400, width: 80, height: 60, label: 'r' }]);
+    engine.selectAnnotation('rect', 'r-del');
+    expect(rectTool.draft?.id).toBe('r-del');
+    keyDown('Delete');
+    keyUp('Delete');
+    expect(rectTool.draft).toBeNull();
+    expect(rectTool.data.length).toBe(0);
+
+    // 6. Space + 左键拖拽平移画布（不误触绘制），且 window blur 清空卡住的修饰键
+    const prevOffsetX = engine.context.axis!.offsetX;
+    keyDown(' ');
+    expect(engine.keyboard?.Space).toBe(true);
+    canvas.dispatchEvent(mkMouse('mousedown', 500, 300, 0));
+    canvas.dispatchEvent(mkMouse('mousemove', 540, 320, 0));
+    expect(engine.context.axis!.offsetX).toBeCloseTo(prevOffsetX + 40, 1);
+    expect(rectTool.sketch).toBeNull();
+    window.dispatchEvent(new Event('blur'));
+    expect(engine.keyboard?.Space).toBe(false);
+    expect(engine.keyboard?.Alt).toBe(false);
+    expect(engine.keyboard?.Shift).toBe(false);
+
+    engine.destroy();
+  });
 });

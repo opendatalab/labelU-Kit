@@ -132,6 +132,9 @@ export class Monitor {
     this._bindCanvasEvents(_canvas);
     document.addEventListener('keydown', this._handleKeyDown, false);
     document.addEventListener('keyup', this._handleKeyUp, false);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', this._handleWindowBlur, false);
+    }
 
     this._emitter.on(EInternalEvent.RightMouseUpWithoutAxisChange, this._handleRightMouseUp);
     this._emitter.on('delete', this._updateOrderIndexedAnnotationIds);
@@ -197,6 +200,12 @@ export class Monitor {
       }
 
       this._emitter.emit(EInternalEvent.KeyUp, e);
+    });
+  };
+
+  private _handleWindowBlur = () => {
+    (Object.keys(this._keyStatus) as EventKeyName[]).forEach((key) => {
+      this._keyStatus[key] = false;
     });
   };
 
@@ -409,6 +418,21 @@ export class Monitor {
         } else if (shape.isUnderCursor({ x: e.offsetX, y: e.offsetY })) {
           shape.emit(EInternalEvent.ShapeOver, e, shape);
           matchedShape = shape;
+
+          // 如 Alt 悬停边期间动态创建/移动了临时插入控制点且正位于光标下，立即将悬浮焦点移交该点，
+          // 确保首次点击即可直接插入顶点，不会误触发拖拽边
+          const newestShape = lastGroup.last();
+          if (
+            newestShape &&
+            newestShape !== shape &&
+            !(newestShape instanceof Group) &&
+            newestShape.isUnderCursor({ x: e.offsetX, y: e.offsetY })
+          ) {
+            shape.emit(EInternalEvent.ShapeOut, e, shape);
+            newestShape.emit(EInternalEvent.ShapeOver, e, newestShape);
+            matchedShape = newestShape;
+          }
+
           // 只给一个shape发送事件，避免多个shape同时hover
           return false;
         }
@@ -530,6 +554,9 @@ export class Monitor {
     this._unbindCanvasEvents(_canvas);
     document.removeEventListener('keydown', this._handleKeyDown);
     document.removeEventListener('keyup', this._handleKeyUp);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', this._handleWindowBlur);
+    }
 
     this._emitter.off(EInternalEvent.RightMouseUpWithoutAxisChange, this._handleRightMouseUp);
     this._emitter.off('delete', this._updateOrderIndexedAnnotationIds);

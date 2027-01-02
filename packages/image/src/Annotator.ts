@@ -661,7 +661,9 @@ export class Annotator extends AnnotatorBase {
       }
 
       if (!id) {
-        if (this.monitor?.selectedAnnotationId) {
+        if (this.activeTool?.draft) {
+          this.activeTool.draft.group.emit(EInternalEvent.UnSelect, new MouseEvent(''));
+        } else if (this.monitor?.selectedAnnotationId) {
           this.activeTool?.drawing
             ?.get(this.monitor.selectedAnnotationId)
             ?.group.emit(EInternalEvent.UnSelect, new MouseEvent(''));

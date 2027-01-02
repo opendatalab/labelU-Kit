@@ -36,7 +36,8 @@ export class DraftLine extends Draft<LineData, LineStyle | PointStyle> {
     this.onMouseUp(this._onMouseUp);
     this._createSelection();
 
-    eventEmitter.on(EInternalEvent.KeyUp, this._onKeyUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.on(EInternalEvent.KeyUp, this._onKeyUp);
     this.finishSetup();
   }
 
@@ -309,6 +310,7 @@ export class DraftLine extends Draft<LineData, LineStyle | PointStyle> {
 
     this._selectionShape = new Rect({
       id: uid(),
+      indexInRBush: false,
       coordinate: axis!.getOriginalCoord({
         x: bbox.minX,
         y: bbox.minY,
@@ -320,6 +322,10 @@ export class DraftLine extends Draft<LineData, LineStyle | PointStyle> {
         strokeWidth: 1,
       },
     });
+  }
+
+  public get selectionShape() {
+    return this._selectionShape;
   }
 
   private _destroySelection() {
@@ -346,7 +352,8 @@ export class DraftLine extends Draft<LineData, LineStyle | PointStyle> {
   public destroy() {
     super.destroy();
     this._destroySelection();
-    eventEmitter.off(EInternalEvent.KeyUp, this._onKeyUp);
+    const emitter = this._context?.eventEmitter ?? eventEmitter;
+    emitter.off(EInternalEvent.KeyUp, this._onKeyUp);
   }
 
   public render(ctx: CanvasRenderingContext2D) {
